@@ -1,0 +1,179 @@
+import type { Proxy } from './types'
+import { LEADING_FLAG_RE, detectRegion, flagOf, regionName } from './region'
+
+export interface RenameRule {
+  pattern: string
+  replace: string
+}
+
+export interface ProcessOptions {
+  include: string
+  exclude: string
+  types: string[] // 空数组表示不过滤
+  renames: RenameRule[]
+  emoji: 'keep' | 'add' | 'remove'
+  dedupe: boolean
+  sort: 'none' | 'name' | 'region' | 'type'
+  udp: 'keep' | 'on' | 'off'
+  skipCertVerify: 'keep' | 'on' | 'off'
+  tfo: boolean
+}
+
+export const DEFAULT_EXCLUDE = '剩余|到期|流量|官网|过期|重置|套餐|Expire|Traffic|Remaining|Reset|官方|网址|客服|群组|频道'
+
+export interface ProcessedProxy {
+  proxy: Proxy
+  originalName: string
+  region: string | null
+  source?: string
+}
+
+export function compileRegex(src: string): RegExp | null {
+  if (!src.trim()) return null
+  try {
+    return new RegExp(src, 'i')
+  } catch {
+    return null
+  }
+}
+
+export function isValidRegex(src: string): boolean {
+  if (!src.trim()) return true
+  try {
+    new RegExp(src)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** 节点指纹：类型 + 地址 + 端口 + 主要凭证，用于去重 */
+export function fingerprint(p: Proxy): string {
+  const cred = p.uuid ?? p.password ?? p['auth-str'] ?? p['private-key'] ?? p.username ?? ''
+  const extra = p.network ? `${p.network}:${p['ws-opts']?.path ?? p['grpc-opts']?.['grpc-service-name'] ?? ''}` : ''
+  return [p.type, String(p.server).toLowerCase(), p.port, cred, extra].join('|')
+}
+
+export function stripFlag(name: string): string {
+  return name.replace(LEADING_FLAG_RE, '').trim()
+}
+
+/** 保证名字唯一（Clash 要求节点名不重复） */
+export function uniqueNames(list: ProcessedProxy[]) {
+  const used = new Set<string>()
+  for (const item of list) {
+    const base = item.proxy.name.trim() || `${item.proxy.server}:${item.proxy.port}`
+    let name = base
+    for (let i = 2; used.has(name); i++) name = `${base} ${i}`
+    used.add(name)
+    item.proxy.name = name
+  }
+}
+
+function tristate(p: Proxy, key: string, v: 'keep' | 'on' | 'off') {
+  if (v === 'on') p[key] = true
+  else if (v === 'off') delete p[key]
+}
+
+export function processProxies(input: ProcessedProxy[], opts: ProcessOptions): ProcessedProxy[] {
+  const inc = compileRegex(opts.include)
+  const exc = compileRegex(opts.exclude)
+  const renames = opts.renames
+    .filter((r) => r.pattern.trim())
+    .map((r) => {
+      try {
+        return { re: new RegExp(r.pattern, 'g'), to: r.replace }
+      } catch {
+        return null
+      }
+    })
+    .filter(Boolean) as { re: RegExp; to: string }[]
+
+  let list = input.filter(({ proxy }) => {
+    if (inc && !inc.test(proxy.name)) return false
+    if (exc && exc.test(proxy.name)) return false
+    if (opts.types.length && !opts.types.includes(proxy.type)) return false
+    return true
+  })
+
+  if (opts.dedupe) {
+    const seen = new Set<string>()
+    list = list.filter(({ proxy }) => {
+      const fp = fingerprint(proxy)
+      if (seen.has(fp)) return false
+      seen.add(fp)
+      return true
+    })
+  }
+
+  list = list.map((item) => {
+    const p: Proxy = structuredClone(item.proxy)
+    let name = p.name
+    for (const r of renames) name = name.replace(r.re, r.to)
+    const region = item.region ?? detectRegion(item.originalName) ?? detectRegion(name)
+    if (opts.emoji === 'remove') name = stripFlag(name)
+    else if (opts.emoji === 'add' && !LEADING_FLAG_RE.test(name) && region) name = `${flagOf(region)} ${name}`
+    p.name = name.trim()
+    tristate(p, 'udp', opts.udp)
+    tristate(p, 'skip-cert-verify', opts.skipCertVerify)
+    if (opts.tfo) p.tfo = true
+    return { ...item, proxy: p, region }
+  })
+
+  if (opts.sort === 'name') list.sort((a, b) => a.proxy.name.localeCompare(b.proxy.name, undefined, { numeric: true }))
+  else if (opts.sort === 'type') list.sort((a, b) => a.proxy.type.localeCompare(b.proxy.type))
+  else if (opts.sort === 'region') {
+    const order = new Map<string, number>()
+    list.forEach((x) => {
+      const k = x.region ?? '~'
+      if (!order.has(k)) order.set(k, order.size)
+    })
+    list.sort((a, b) => order.get(a.region ?? '~')! - order.get(b.region ?? '~')!)
+  }
+
+  uniqueNames(list)
+  return list
+}
+
+/* ------------------------------------------------------------------ */
+/* 标准化命名模板：{flag} {region} {index} 等                           */
+/* ------------------------------------------------------------------ */
+
+export interface TemplateContext {
+  lang: string
+}
+
+export function applyNameTemplate(list: ProcessedProxy[], template: string, ctx: TemplateContext, pad = 2): ProcessedProxy[] {
+  const counters = new Map<string, number>()
+  let global = 0
+  return list.map((item) => {
+    const code = item.region ?? 'ZZ'
+    const idx = (counters.get(code) ?? 0) + 1
+    counters.set(code, idx)
+    global += 1
+    const p = item.proxy
+    const name = template
+      .replace(/\{flag\}/g, item.region ? flagOf(item.region) : '🌐')
+      .replace(/\{region\}/g, item.region ? regionName(item.region, ctx.lang) : ctx.lang.startsWith('zh') ? '其他' : ctx.lang.startsWith('ja') ? 'その他' : 'Other')
+      .replace(/\{regionEn\}/g, item.region ? regionName(item.region, 'en') : 'Other')
+      .replace(/\{code\}/g, item.region ?? 'ZZ')
+      .replace(/\{index\}/g, String(idx).padStart(pad, '0'))
+      .replace(/\{n\}/g, String(global).padStart(pad, '0'))
+      .replace(/\{source\}/g, item.source ?? '')
+      .replace(/\{type\}/g, p.type.toUpperCase())
+      .replace(/\{name\}/g, stripFlag(item.originalName))
+      .replace(/\s{2,}/g, ' ')
+      .trim()
+    return { ...item, proxy: { ...p, name } }
+  })
+}
+
+export function groupByRegion(list: ProcessedProxy[]) {
+  const map = new Map<string, string[]>()
+  for (const x of list) {
+    const k = x.region ?? 'ZZ'
+    if (!map.has(k)) map.set(k, [])
+    map.get(k)!.push(x.proxy.name)
+  }
+  return map
+}
