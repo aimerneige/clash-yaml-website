@@ -15,8 +15,22 @@ export interface ProcessOptions {
   dedupe: boolean
   sort: 'none' | 'name' | 'region' | 'type'
   udp: 'keep' | 'on' | 'off'
-  skipCertVerify: 'keep' | 'on' | 'off'
+  /** 关闭了 TLS 证书验证的节点：保持 / 强制开启验证 / 直接移除 */
+  insecure: InsecurePolicy
   tfo: boolean
+}
+
+export type InsecurePolicy = 'keep' | 'verify' | 'remove'
+
+/** 节点是否关闭了 TLS 证书验证（包括插件里的 skip-cert-verify） */
+export function isInsecure(p: Proxy): boolean {
+  return p['skip-cert-verify'] === true || p['plugin-opts']?.['skip-cert-verify'] === true
+}
+
+/** 去掉 skip-cert-verify，恢复默认的证书验证 */
+export function enforceCertVerify(p: Proxy) {
+  delete p['skip-cert-verify']
+  if (p['plugin-opts'] && typeof p['plugin-opts'] === 'object') delete p['plugin-opts']['skip-cert-verify']
 }
 
 export const DEFAULT_EXCLUDE = '剩余|到期|流量|官网|过期|重置|套餐|Expire|Traffic|Remaining|Reset|官方|网址|客服|群组|频道'
@@ -93,6 +107,7 @@ export function processProxies(input: ProcessedProxy[], opts: ProcessOptions): P
     if (inc && !inc.test(proxy.name)) return false
     if (exc && exc.test(proxy.name)) return false
     if (opts.types.length && !opts.types.includes(proxy.type)) return false
+    if (opts.insecure === 'remove' && isInsecure(proxy)) return false
     return true
   })
 
@@ -115,7 +130,7 @@ export function processProxies(input: ProcessedProxy[], opts: ProcessOptions): P
     else if (opts.emoji === 'add' && !LEADING_FLAG_RE.test(name) && region) name = `${flagOf(region)} ${name}`
     p.name = name.trim()
     tristate(p, 'udp', opts.udp)
-    tristate(p, 'skip-cert-verify', opts.skipCertVerify)
+    if (opts.insecure === 'verify') enforceCertVerify(p)
     if (opts.tfo) p.tfo = true
     return { ...item, proxy: p, region }
   })

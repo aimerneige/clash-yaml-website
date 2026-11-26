@@ -4,7 +4,7 @@ import { parseInput } from '../src/core/parse'
 import { emitProxyLink, parseProxyLink } from '../src/core/uri'
 import { encodeBase64 } from '../src/core/base64'
 import { detectRegion } from '../src/core/region'
-import { processProxies, DEFAULT_EXCLUDE, applyNameTemplate } from '../src/core/process'
+import { processProxies, DEFAULT_EXCLUDE, applyNameTemplate, isInsecure } from '../src/core/process'
 import { render } from '../src/core/output'
 import { sanitizeConfig, restoreText } from '../src/core/sanitize'
 import { dumpClashConfig } from '../src/core/clash'
@@ -66,7 +66,7 @@ describe('region', () => {
 })
 
 describe('process + render', () => {
-  const base = { include: '', exclude: DEFAULT_EXCLUDE, types: [], renames: [], emoji: 'add' as const, dedupe: true, sort: 'region' as const, udp: 'keep' as const, skipCertVerify: 'keep' as const, tfo: false }
+  const base = { include: '', exclude: DEFAULT_EXCLUDE, types: [], renames: [], emoji: 'add' as const, dedupe: true, sort: 'region' as const, udp: 'keep' as const, insecure: 'keep' as const, tfo: false }
   const labels = { proxy: 'Proxy', auto: 'Auto', fallback: 'Fallback', final: 'Final', ai: 'AI', streaming: 'Streaming', telegram: 'Telegram', google: 'Google', microsoft: 'Microsoft', apple: 'Apple', ads: 'Ads', direct: 'Direct' }
 
   it('filters, dedupes, adds flags and renders clash', () => {
@@ -142,5 +142,29 @@ describe('sanitize', () => {
     expect(parsed.proxies[1]).toMatchObject({ server: '1.2.3.4', password: 'p@ss', port: 8388 })
     expect(parsed['proxy-providers'].a.url).toBe('https://sub.real.com/api?token=xyz')
     expect(parsed.proxies[0].name).toBe('香港 01')
+  })
+})
+
+describe('insecure nodes', () => {
+  const base = { include: '', exclude: '', types: [], renames: [], emoji: 'keep' as const, dedupe: false, sort: 'none' as const, udp: 'keep' as const, tfo: false }
+  const mk = () =>
+    [
+      { name: 'a', type: 'trojan', server: 'a.com', port: 443, password: 'x', 'skip-cert-verify': true },
+      { name: 'b', type: 'ss', server: 'b.com', port: 1, cipher: 'aes-128-gcm', password: 'x', plugin: 'v2ray-plugin', 'plugin-opts': { mode: 'websocket', tls: true, 'skip-cert-verify': true } },
+      { name: 'c', type: 'vless', server: 'c.com', port: 443, uuid: 'u', tls: true },
+    ].map((p) => ({ proxy: p, originalName: p.name, region: null }))
+
+  it('detects', () => {
+    expect(mk().filter((x) => isInsecure(x.proxy)).map((x) => x.proxy.name)).toEqual(['a', 'b'])
+  })
+  it('removes', () => {
+    expect(processProxies(mk(), { ...base, insecure: 'remove' }).map((x) => x.proxy.name)).toEqual(['c'])
+  })
+  it('enforces verification without mutating input', () => {
+    const input = mk()
+    const out = processProxies(input, { ...base, insecure: 'verify' })
+    expect(out).toHaveLength(3)
+    expect(out.some((x) => isInsecure(x.proxy))).toBe(false)
+    expect(input[0].proxy['skip-cert-verify']).toBe(true)
   })
 })

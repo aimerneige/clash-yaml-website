@@ -8,12 +8,13 @@ import MSwitch from '@/components/MSwitch.vue'
 import MChip from '@/components/MChip.vue'
 import MButton from '@/components/MButton.vue'
 import MIconButton from '@/components/MIconButton.vue'
+import InsecureOption from './InsecureOption.vue'
 import { t } from '@/i18n'
 import { isValidRegex, DEFAULT_EXCLUDE, type ProcessOptions } from '@/core'
-import { mdiFilterVariant, mdiRenameOutline, mdiTune, mdiPlus, mdiDeleteOutline, mdiRestore, mdiSort, mdiArrowRight } from '@mdi/js'
+import { mdiFilterVariant, mdiRenameOutline, mdiTune, mdiShieldLockOutline, mdiPlus, mdiDeleteOutline, mdiRestore, mdiSort, mdiArrowRight } from '@mdi/js'
 
 const o = defineModel<ProcessOptions>({ required: true })
-const props = defineProps<{ types: string[]; hideRename?: boolean; hideInclude?: boolean }>()
+const props = defineProps<{ types: string[]; insecureNames: string[]; hideRename?: boolean; hideInclude?: boolean }>()
 
 const filterSummary = computed(() => {
   const parts: string[] = []
@@ -98,11 +99,19 @@ const allTypes = computed(() => [...new Set([...props.types, ...o.value.types])]
       </div>
     </MExpansion>
 
+    <MExpansion
+      :title="t('options.insecure')"
+      :icon="mdiShieldLockOutline"
+      :summary="insecureNames.length ? String(insecureNames.length) : ''"
+      :default-open="insecureNames.length > 0"
+    >
+      <InsecureOption v-model="o.insecure" :names="insecureNames" />
+    </MExpansion>
+
     <MSelect v-model="o.sort" :options="sorts" :label="t('options.sort')" :icon="mdiSort" />
 
     <MExpansion :title="t('options.advanced')" :icon="mdiTune">
       <MSelect v-model="o.udp" :options="tri" :label="t('options.udp')" />
-      <MSelect v-model="o.skipCertVerify" :options="tri" :label="t('options.skipCert')" />
       <MSwitch v-model="o.tfo" :label="t('options.tfo')" />
     </MExpansion>
   </div>

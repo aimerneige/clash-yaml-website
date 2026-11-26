@@ -1,11 +1,18 @@
 <script setup lang="ts">
-import { ref, useId } from 'vue'
+import { ref, useId, watch } from 'vue'
 import MIcon from './MIcon.vue'
 import { mdiChevronDown } from '@mdi/js'
 import { vRipple } from '@/directives/ripple'
 
 const props = defineProps<{ title: string; icon?: string; summary?: string; defaultOpen?: boolean }>()
 const open = ref(!!props.defaultOpen)
+// defaultOpen 从 false 变为 true 时（例如检测到问题节点）自动展开
+watch(
+  () => props.defaultOpen,
+  (v, old) => {
+    if (v && !old) open.value = true
+  },
+)
 const id = useId()
 </script>
 

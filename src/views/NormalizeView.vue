@@ -4,6 +4,7 @@ import PageHeader from '@/panels/PageHeader.vue'
 import OutputPanel from '@/panels/OutputPanel.vue'
 import OutputOptions from '@/panels/OutputOptions.vue'
 import IssueList from '@/panels/IssueList.vue'
+import InsecureOption from '@/panels/InsecureOption.vue'
 import CodeEditor from '@/components/CodeEditor.vue'
 import MTextField from '@/components/MTextField.vue'
 import MIconButton from '@/components/MIconButton.vue'
@@ -14,7 +15,7 @@ import MExpansion from '@/components/MExpansion.vue'
 import { t, locale } from '@/i18n'
 import {
   REGIONS, applyNameTemplate, detectRegion, flagOf, isValidRegex, parseInput, processProxies, regionName, render, uniqueNames,
-  DEFAULT_EXCLUDE, type ProcessedProxy,
+  DEFAULT_EXCLUDE, isInsecure, type InsecurePolicy, type ProcessedProxy,
 } from '@/core'
 import { usePersisted } from '@/composables/persist'
 import { DEFAULT_OUTPUT, renderOptions, type OutputSettings } from '@/composables/output'
@@ -22,7 +23,7 @@ import { pickFiles, readClipboard, readFiles } from '@/composables/io'
 import { toast } from '@/composables/snackbar'
 import {
   mdiCallMerge, mdiPlus, mdiFolderOpenOutline, mdiDeleteOutline, mdiContentPaste, mdiFormTextbox, mdiEarth, mdiFilterVariant,
-  mdiTextBoxCheckOutline, mdiHelpCircleOutline,
+  mdiTextBoxCheckOutline, mdiHelpCircleOutline, mdiShieldLockOutline,
 } from '@mdi/js'
 
 interface Source {
@@ -41,6 +42,7 @@ const opts = usePersisted('normalize.options', {
   excludedRegions: [] as string[],
   groupBySource: false,
   types: [] as string[],
+  insecure: 'keep' as InsecurePolicy,
 })
 const out = usePersisted<OutputSettings>('normalize.output', { ...DEFAULT_OUTPUT })
 
@@ -64,7 +66,7 @@ const afterFilter = computed(() =>
     dedupe: opts.value.dedupe,
     sort: 'none',
     udp: 'keep',
-    skipCertVerify: 'keep',
+    insecure: opts.value.insecure,
     tfo: false,
   }),
 )
@@ -103,6 +105,8 @@ const filename = computed(() => {
   const base = { clash: 'my-config', singbox: 'my-sing-box', uri: 'my-links', base64: 'my-subscription' }[out.value.format]
   return `${base}.${result.value.ext}`
 })
+
+const insecureNames = computed(() => pool.value.filter((x) => isInsecure(x.proxy)).map((x) => `${x.proxy.name} (${x.source})`))
 
 const allTypes = computed(() => [...new Set([...pool.value.map((x) => x.proxy.type), ...opts.value.types])].sort())
 
@@ -282,6 +286,15 @@ const regionLabel = (code: string) => (code === 'ZZ' ? `🌐 ${t('nodes.unknownR
                 </div>
               </div>
               <MSwitch v-model="opts.dedupe" :label="t('options.dedupe')" :description="t('options.dedupeDesc')" />
+            </MExpansion>
+
+            <MExpansion
+              :title="t('options.insecure')"
+              :icon="mdiShieldLockOutline"
+              :summary="insecureNames.length ? String(insecureNames.length) : ''"
+              :default-open="insecureNames.length > 0"
+            >
+              <InsecureOption v-model="opts.insecure" :names="insecureNames" />
             </MExpansion>
 
             <OutputOptions v-model="out" />

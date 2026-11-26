@@ -3,8 +3,9 @@ import { computed, ref } from 'vue'
 import MTextField from '@/components/MTextField.vue'
 import MIcon from '@/components/MIcon.vue'
 import { t, locale } from '@/i18n'
-import { flagOf, regionName, type ProcessedProxy } from '@/core'
-import { mdiMagnify, mdiServerOff } from '@mdi/js'
+import { flagOf, isInsecure, regionName, type ProcessedProxy } from '@/core'
+import { mdiMagnify, mdiServerOff, mdiShieldAlertOutline } from '@mdi/js'
+import { vTooltip } from '@/directives/tooltip'
 
 const props = defineProps<{ list: ProcessedProxy[]; showSource?: boolean }>()
 const q = ref('')
@@ -33,7 +34,9 @@ const shown = computed(() => filtered.value.slice(0, LIMIT))
       </div>
       <div class="tbody">
         <div v-for="(x, i) in shown" :key="i + x.proxy.name" class="tr body-medium" role="row">
-          <span role="cell" class="name" :title="x.proxy.name">{{ x.proxy.name }}</span>
+          <span role="cell" class="name" :title="x.proxy.name">
+            <span v-if="isInsecure(x.proxy)" v-tooltip="t('nodes.insecure')" class="warn" tabindex="0"><MIcon :path="mdiShieldAlertOutline" :size="16" /></span>{{ x.proxy.name }}
+          </span>
           <span role="cell"><span class="type label-small">{{ x.proxy.type }}</span></span>
           <span role="cell" class="mono hide-sm" :title="`${x.proxy.server}:${x.proxy.port}`">{{ x.proxy.server }}:{{ x.proxy.port }}</span>
           <span role="cell" class="hide-sm">{{ x.region ? `${flagOf(x.region)} ${regionName(x.region, locale)}` : t('nodes.unknownRegion') }}</span>
@@ -75,6 +78,7 @@ const shown = computed(() => filtered.value.slice(0, LIMIT))
 .tbody .tr:hover { background: color-mix(in srgb, var(--md-sys-color-on-surface) 4%, transparent); }
 .th { color: var(--md-sys-color-on-surface-variant); background: var(--md-sys-color-surface-container); min-height: 40px; }
 .tr > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.warn { display: inline-flex; vertical-align: -3px; margin-right: 6px; color: var(--md-sys-color-error); }
 .mono { font-family: var(--md-ref-typeface-mono); font-size: 12px; color: var(--md-sys-color-on-surface-variant); }
 .type {
   display: inline-block;

@@ -6,7 +6,7 @@ import OutputOptions from '@/panels/OutputOptions.vue'
 import ProcessOptions from '@/panels/ProcessOptions.vue'
 import PageHeader from '@/panels/PageHeader.vue'
 import { t, locale } from '@/i18n'
-import { parseInput, processProxies, render, DEFAULT_EXCLUDE, type ProcessOptions as PO } from '@/core'
+import { parseInput, processProxies, isInsecure, render, DEFAULT_EXCLUDE, type ProcessOptions as PO } from '@/core'
 import { usePersisted } from '@/composables/persist'
 import { DEFAULT_OUTPUT, renderOptions, type OutputSettings } from '@/composables/output'
 import { SAMPLE } from '@/composables/sample'
@@ -29,13 +29,14 @@ const proc = usePersisted<PO>('convert.process', {
   dedupe: true,
   sort: 'none',
   udp: 'keep',
-  skipCertVerify: 'keep',
+  insecure: 'keep',
   tfo: false,
 })
 const out = usePersisted<OutputSettings>('convert.output', { ...DEFAULT_OUTPUT })
 
 const parsed = computed(() => parseInput(debounced.value))
 const types = computed(() => [...new Set(parsed.value.proxies.map((p) => p.type))])
+const insecureNames = computed(() => parsed.value.proxies.filter(isInsecure).map((p) => p.name))
 
 const processed = computed(() =>
   processProxies(
@@ -72,7 +73,7 @@ const filename = computed(() => {
           <h2 class="title-large card-title">{{ t('common.options') }}</h2>
           <div class="stack">
             <OutputOptions v-model="out" :allow-original="parsed.format === 'clash' && !!parsed.config?.['proxy-groups']" />
-            <ProcessOptions v-model="proc" :types="types" />
+            <ProcessOptions v-model="proc" :types="types" :insecure-names="insecureNames" />
           </div>
         </section>
       </div>
