@@ -17,6 +17,8 @@ export interface RenderResult {
   /** 推荐的下载文件名后缀 */
   ext: string
   mime: string
+  /** Clash 输出中可供规则引用的策略组名称 */
+  policies?: string[]
 }
 
 export function render(proxies: Proxy[], format: OutputFormat, opts: RenderOptions): RenderResult {
@@ -34,7 +36,8 @@ export function render(proxies: Proxy[], format: OutputFormat, opts: RenderOptio
           if (target && !known.has(target)) issues.push({ code: 'issue.unknownPolicy', detail: r })
         }
       }
-      return { text: dumpClashConfig(cfg), issues, ext: 'yaml', mime: 'text/yaml' }
+      const policies = (cfg['proxy-groups'] ?? []).map((g: any) => g?.name).filter((n: unknown) => typeof n === 'string')
+      return { text: dumpClashConfig(cfg), issues, ext: 'yaml', mime: 'text/yaml', policies }
     }
     case 'uri':
       return { text: emitLinks(proxies, issues), issues, ext: 'txt', mime: 'text/plain' }

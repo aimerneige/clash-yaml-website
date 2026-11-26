@@ -1,6 +1,6 @@
 import { messages, locale } from '@/i18n'
 import type { ClashTemplate, OutputFormat, ProcessedProxy, RegionGroupType, RenderOptions } from '@/core'
-import { flagOf, groupByRegion, regionName } from '@/core'
+import { defaultRuleSettings, flagOf, groupByRegion, regionName, type RuleSetting } from '@/core'
 
 export interface OutputSettings {
   format: OutputFormat
@@ -16,6 +16,10 @@ export interface OutputSettings {
   interval: number
   /** 自定义规则，一行一条 */
   customRules: string
+  /** 完整分流的规则优先级与开关 */
+  ruleSettings: RuleSetting[]
+  /** 自定义规则编辑方式 */
+  rulesEditor: 'visual' | 'text'
 }
 
 export const DEFAULT_OUTPUT: OutputSettings = {
@@ -31,6 +35,8 @@ export const DEFAULT_OUTPUT: OutputSettings = {
   testUrl: 'https://www.gstatic.com/generate_204',
   interval: 300,
   customRules: '',
+  ruleSettings: defaultRuleSettings(),
+  rulesEditor: 'visual',
 }
 
 /** 每个地区一个分组；识别不出地区的节点归入“其他地区”（只有存在其他地区分组时才生成） */
@@ -57,6 +63,7 @@ export function renderOptions(
     regionGroupType: s.regionGroupType,
     sniffer: s.sniffer,
     customRulesText: s.customRules,
+    ruleSettings: s.ruleSettings,
     mixedPort: Number(s.mixedPort) || 7890,
     allowLan: s.allowLan,
     ipv6: s.ipv6,

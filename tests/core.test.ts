@@ -8,6 +8,7 @@ import { processProxies, DEFAULT_EXCLUDE, applyNameTemplate, isInsecure, parseRa
 import { render } from '../src/core/output'
 import { sanitizeConfig, restoreText } from '../src/core/sanitize'
 import { dumpClashConfig, parseCustomRules, ruleTarget } from '../src/core/clash'
+import { appendRules, cleanDomain, defaultRuleSettings, makeRule, moveLine, normalizeRuleSettings, ruleLines, splitRule } from '../src/core/rules'
 
 const links = [
   'ss://' + encodeBase64('aes-256-gcm:pass@word', true) + '@1.2.3.4:8388#%F0%9F%87%AD%F0%9F%87%B0%20HK%2001',
@@ -224,5 +225,63 @@ describe('custom rules', () => {
     const out = render(proxies, 'clash', { ...opts, template: 'full', regionGroups: [{ name: 'R', proxies: ['HK'] }], regionGroupType: 'load-balance' })
     const g = (load(out.text) as any)['proxy-groups'].find((x: any) => x.name === 'R')
     expect(g).toMatchObject({ type: 'load-balance', strategy: 'consistent-hashing' })
+  })
+
+  it('reorders and disables rule categories', () => {
+    const settings = defaultRuleSettings()
+    const custom = settings.findIndex((x) => x.id === 'custom')
+    const [c] = settings.splice(custom, 1)
+    settings.splice(settings.findIndex((x) => x.id === 'cn'), 0, c)
+    settings.find((x) => x.id === 'ads')!.enabled = false
+    settings.unshift(settings.splice(settings.findIndex((x) => x.id === 'ai'), 1)[0])
+    const out = render(proxies, 'clash', { ...opts, template: 'full', ruleSettings: settings, customRulesText: 'DOMAIN,a.com,DIRECT\nIP-CIDR,1.2.3.4/32,DIRECT,no-resolve' })
+    const cfg: any = load(out.text)
+    const rules: string[] = cfg.rules
+    expect(rules.slice(0, 3)).toEqual(['GEOSITE,private,DIRECT', 'GEOIP,private,DIRECT,no-resolve', 'GEOSITE,category-ai-!cn,AI'])
+    expect(rules.some((r) => r.includes('category-ads-all'))).toBe(false)
+    expect(cfg['proxy-groups'].map((g: any) => g.name)).not.toContain('Ads')
+    expect(rules.indexOf('DOMAIN,a.com,DIRECT')).toBe(rules.indexOf('GEOSITE,cn,DIRECT') - 2)
+    // 所有域名规则都在 IP 规则之前
+    const firstIp = rules.findIndex((r, i) => i > 1 && r.startsWith('GEOIP'))
+    expect(rules.slice(firstIp).every((r) => /^(GEOIP|MATCH)/.test(r))).toBe(true)
+    expect(rules.at(-1)).toBe('MATCH,Final')
+    expect(out.policies).toContain('AI')
+    expect(out.issues).toEqual([])
+  })
+
+  it('normalizes saved settings', () => {
+    const n = normalizeRuleSettings([{ id: 'cn', enabled: false }, { id: 'bogus' as any, enabled: true }, { id: 'cn', enabled: true }, { id: 'custom', enabled: false }])
+    expect(n[0]).toEqual({ id: 'cn', enabled: false })
+    expect(n.find((x) => x.id === 'custom')!.enabled).toBe(true)
+    expect(n).toHaveLength(defaultRuleSettings().length)
+    expect(normalizeRuleSettings(undefined)).toEqual(defaultRuleSettings())
+  })
+
+  it('builds rules from the visual editor', () => {
+    expect(cleanDomain('https://user@www.Example.com:8443/path?q=1')).toBe('www.example.com')
+    expect(makeRule('auto', 'https://example.com/a', 'DIRECT')).toEqual({ rule: 'DOMAIN-SUFFIX,example.com,DIRECT' })
+    expect(makeRule('auto', '10.0.0.0/8', 'DIRECT')).toEqual({ rule: 'IP-CIDR,10.0.0.0/8,DIRECT,no-resolve' })
+    expect(makeRule('auto', '1.2.3.4', 'P')).toEqual({ rule: 'IP-CIDR,1.2.3.4/32,P,no-resolve' })
+    expect(makeRule('IP-CIDR', '2001:db8::1', 'P')).toEqual({ rule: 'IP-CIDR6,2001:db8::1/128,P,no-resolve' })
+    expect(makeRule('DOMAIN', '*.foo.com', 'REJECT')).toEqual({ rule: 'DOMAIN-SUFFIX,foo.com,REJECT' })
+    expect(makeRule('DST-PORT', '8000-9000', 'DIRECT')).toEqual({ rule: 'DST-PORT,8000-9000,DIRECT' })
+    expect(makeRule('GEOIP', 'jp', 'P')).toEqual({ rule: 'GEOIP,JP,P,no-resolve' })
+    expect(makeRule('IP-CIDR', '300.1.1.1', 'P')).toEqual({ error: 'badIp' })
+    expect(makeRule('DOMAIN-SUFFIX', 'not a domain', 'P')).toEqual({ error: 'badDomain' })
+    expect(makeRule('DST-PORT', '70000', 'P')).toEqual({ error: 'badPort' })
+    expect(makeRule('auto', '', 'P')).toEqual({ error: 'empty' })
+  })
+
+  it('edits rule text line by line', () => {
+    const text = '# note\nDOMAIN,a.com,DIRECT\nbad\nDOMAIN,b.com,DIRECT'
+    const r = appendRules(text, ['DOMAIN,a.com,DIRECT', 'DOMAIN,c.com,DIRECT', 'DOMAIN,c.com,DIRECT'])
+    expect(r.added).toBe(1)
+    expect(r.text.endsWith('\nDOMAIN,c.com,DIRECT')).toBe(true)
+    const rows = ruleLines(text).filter((l) => l.rule || l.invalid)
+    expect(rows.map((l) => l.index)).toEqual([1, 2, 3])
+    expect(moveLine(text, 3, 1)).toBe('# note\nDOMAIN,b.com,DIRECT\nDOMAIN,a.com,DIRECT\nbad')
+    expect(appendRules('', ['MATCH,P']).text).toBe('MATCH,P')
+    expect(splitRule('AND,((DOMAIN,c.com),(NETWORK,UDP)),REJECT')).toMatchObject({ type: 'AND', target: 'REJECT' })
+    expect(splitRule('IP-CIDR,1.1.1.1/32,P,no-resolve')).toEqual({ type: 'IP-CIDR', value: '1.1.1.1/32', target: 'P', options: ['no-resolve'] })
   })
 })

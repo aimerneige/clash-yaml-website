@@ -73,7 +73,7 @@ const filename = computed(() => {
         <section class="card">
           <h2 class="title-large card-title">{{ t('common.options') }}</h2>
           <div class="stack">
-            <OutputOptions v-model="out" :allow-original="parsed.format === 'clash' && !!parsed.config?.['proxy-groups']" />
+            <OutputOptions v-model="out" :policies="result.policies" :allow-original="parsed.format === 'clash' && !!parsed.config?.['proxy-groups']" />
             <ProcessOptions v-model="proc" :types="types" :insecure-names="insecureNames" />
           </div>
         </section>

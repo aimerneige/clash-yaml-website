@@ -300,7 +300,7 @@ const regionLabel = (code: string) => (code === 'ZZ' ? `🌐 ${t('nodes.unknownR
               <InsecureOption v-model="opts.insecure" :names="insecureNames" />
             </MExpansion>
 
-            <OutputOptions v-model="out" />
+            <OutputOptions v-model="out" :policies="result.policies" />
           </div>
         </section>
       </div>

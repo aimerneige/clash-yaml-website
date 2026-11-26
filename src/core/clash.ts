@@ -1,5 +1,6 @@
 import { dump } from 'js-yaml'
 import type { Proxy } from './types'
+import { buildCategoryRules, normalizeRuleSettings, parseRuleLine, type RuleSetting } from './rules'
 
 export type ClashTemplate = 'proxies' | 'basic' | 'full' | 'original'
 
@@ -45,22 +46,18 @@ export interface ClashOptions {
   sniffer?: boolean
   /** 自定义规则，插在内置规则之前（保留原配置时插在原规则之前） */
   customRules?: string[]
+  /** 完整分流模板的规则分类顺序与开关（customRules 的位置由其中的 custom 项决定） */
+  ruleSettings?: RuleSetting[]
 }
-
-const RULE_RE = /^[A-Z][A-Z0-9-]*(?:,|$)/
 
 /** 解析自定义规则文本：一行一条，忽略空行和 # 注释，兼容 YAML 列表写法 `- RULE` */
 export function parseCustomRules(text: string): { rules: string[]; invalid: string[] } {
   const rules: string[] = []
   const invalid: string[] = []
   for (const raw of text.split(/\r?\n/)) {
-    let line = raw.trim()
-    if (!line || line.startsWith('#') || line.startsWith('//')) continue
-    line = line.replace(/^-\s*/, '').replace(/^(['"])(.*)\1$/, '$2').trim()
-    if (!line) continue
-    const parts = line.split(',').map((x) => x.trim())
-    const ok = RULE_RE.test(line) && (parts[0] === 'MATCH' ? parts.length >= 2 : parts.length >= 3)
-    if (ok) rules.push(parts.join(','))
+    const r = parseRuleLine(raw)
+    if (!r) continue
+    if ('rule' in r) rules.push(r.rule)
     else invalid.push(raw.trim())
   }
   return { rules, invalid }
@@ -235,48 +232,35 @@ export function buildClashConfig(proxies: Proxy[], opts: ClashOptions): Record<s
     { name: L.fallback, type: 'fallback', proxies: all, url: opts.testUrl, interval: opts.interval, lazy: true },
   ]
 
-  const head = ['GEOSITE,private,DIRECT', 'GEOIP,private,DIRECT,no-resolve', ...(opts.customRules ?? [])]
+  const head = ['GEOSITE,private,DIRECT', 'GEOIP,private,DIRECT,no-resolve']
   let rules: string[]
   if (opts.template === 'basic') {
-    rules = [...head, 'GEOSITE,cn,DIRECT', 'GEOIP,CN,DIRECT,no-resolve', `MATCH,${L.proxy}`]
+    rules = [...head, ...(opts.customRules ?? []), 'GEOSITE,cn,DIRECT', 'GEOIP,CN,DIRECT,no-resolve', `MATCH,${L.proxy}`]
   } else {
     const R = regions.map((g) => g.name)
     const pick = [L.proxy, L.auto, ...R, 'DIRECT']
-    groups.push(
-      { name: L.ai, type: 'select', proxies: [L.proxy, ...R, L.auto] },
-      { name: L.streaming, type: 'select', proxies: pick },
-      { name: L.telegram, type: 'select', proxies: pick },
-      { name: L.google, type: 'select', proxies: pick },
-      { name: L.microsoft, type: 'select', proxies: ['DIRECT', L.proxy, ...R] },
-      { name: L.apple, type: 'select', proxies: ['DIRECT', L.proxy, ...R] },
-      { name: L.games, type: 'select', proxies: ['DIRECT', L.proxy, ...R] },
-      { name: L.ads, type: 'select', proxies: ['REJECT', 'REJECT-DROP', 'DIRECT'] },
-      { name: L.final, type: 'select', proxies: [L.proxy, 'DIRECT', ...R] },
-    )
+    const settings = normalizeRuleSettings(opts.ruleSettings)
+    const built = buildCategoryRules(settings, L, opts.customRules ?? [])
+    const defs: Partial<Record<keyof GroupLabels, any>> = {
+      ads: { name: L.ads, type: 'select', proxies: ['REJECT', 'REJECT-DROP', 'DIRECT'] },
+      ai: { name: L.ai, type: 'select', proxies: [L.proxy, ...R, L.auto] },
+      streaming: { name: L.streaming, type: 'select', proxies: pick },
+      telegram: { name: L.telegram, type: 'select', proxies: pick },
+      google: { name: L.google, type: 'select', proxies: pick },
+      microsoft: { name: L.microsoft, type: 'select', proxies: ['DIRECT', L.proxy, ...R] },
+      apple: { name: L.apple, type: 'select', proxies: ['DIRECT', L.proxy, ...R] },
+      games: { name: L.games, type: 'select', proxies: ['DIRECT', L.proxy, ...R] },
+    }
+    // 服务分组按规则优先级排列，广告拦截放在最后，不打扰日常选择
+    const order = settings.map((x) => x.id).filter((id) => id !== 'ads')
+    for (const id of order) {
+      const key = id as keyof GroupLabels
+      if (defs[key] && built.groups.has(key)) groups.push(defs[key])
+    }
+    if (built.groups.has('ads')) groups.push(defs.ads)
+    groups.push({ name: L.final, type: 'select', proxies: [L.proxy, 'DIRECT', ...R] })
     // 先匹配域名规则，再匹配 IP 规则，避免过早触发 DNS 解析
-    rules = [
-      ...head,
-      `GEOSITE,category-ads-all,${L.ads}`,
-      `GEOSITE,category-ai-!cn,${L.ai}`,
-      ...['youtube', 'netflix', 'disney', 'hbo', 'primevideo', 'spotify', 'tiktok', 'bahamut'].map((x) => `GEOSITE,${x},${L.streaming}`),
-      `GEOSITE,telegram,${L.telegram}`,
-      `GEOSITE,google,${L.google}`,
-      `GEOSITE,github,${L.proxy}`,
-      'GEOSITE,microsoft@cn,DIRECT',
-      `GEOSITE,microsoft,${L.microsoft}`,
-      'GEOSITE,apple-cn,DIRECT',
-      `GEOSITE,apple,${L.apple}`,
-      'GEOSITE,steam@cn,DIRECT',
-      'GEOSITE,category-games@cn,DIRECT',
-      `GEOSITE,category-games,${L.games}`,
-      `GEOSITE,geolocation-!cn,${L.proxy}`,
-      'GEOSITE,cn,DIRECT',
-      `GEOIP,telegram,${L.telegram},no-resolve`,
-      `GEOIP,netflix,${L.streaming},no-resolve`,
-      `GEOIP,google,${L.google},no-resolve`,
-      'GEOIP,CN,DIRECT,no-resolve',
-      `MATCH,${L.final}`,
-    ]
+    rules = [...head, ...built.rules, `MATCH,${L.final}`]
   }
   for (const g of extra) groups.push({ name: g.name, type: 'select', proxies: g.proxies })
   for (const g of regions) groups.push(regionGroup(g, opts))

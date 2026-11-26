@@ -5,14 +5,15 @@ import MSelect from '@/components/MSelect.vue'
 import MSwitch from '@/components/MSwitch.vue'
 import MTextField from '@/components/MTextField.vue'
 import MExpansion from '@/components/MExpansion.vue'
-import CodeEditor from '@/components/CodeEditor.vue'
+import CustomRulesEditor from './CustomRulesEditor.vue'
+import RulePriority from './RulePriority.vue'
 import { t } from '@/i18n'
 import type { OutputSettings } from '@/composables/output'
-import { parseCustomRules, type ClashTemplate, type OutputFormat, type RegionGroupType } from '@/core'
-import { mdiCogOutline, mdiFileTreeOutline, mdiFormatListBulleted, mdiLinkVariant, mdiCodeBraces, mdiLayersOutline, mdiPackageVariantClosed, mdiRoutes, mdiContentSaveOutline, mdiPlaylistEdit } from '@mdi/js'
+import { normalizeRuleSettings, parseCustomRules, type ClashTemplate, type OutputFormat, type RegionGroupType } from '@/core'
+import { mdiCogOutline, mdiFileTreeOutline, mdiFormatListBulleted, mdiLinkVariant, mdiCodeBraces, mdiLayersOutline, mdiPackageVariantClosed, mdiRoutes, mdiContentSaveOutline, mdiPlaylistEdit, mdiSortVariant } from '@mdi/js'
 
 const s = defineModel<OutputSettings>({ required: true })
-const props = defineProps<{ allowOriginal?: boolean }>()
+const props = defineProps<{ allowOriginal?: boolean; policies?: string[] }>()
 
 const formats = computed<{ value: OutputFormat; label: string; icon: string }[]>(() => [
   { value: 'clash', label: t('format.clash'), icon: mdiFileTreeOutline },
@@ -40,6 +41,11 @@ const regionTypes = computed<{ value: RegionGroupType; label: string }[]>(() => 
 ])
 
 const ruleCount = computed(() => parseCustomRules(s.value.customRules ?? '').rules.length)
+const enabledCount = computed(() => {
+  const list = normalizeRuleSettings(s.value.ruleSettings).filter((x) => x.id !== 'custom')
+  return t('rules.enabled', { n: list.filter((x) => x.enabled).length, total: list.length })
+})
+const showPriority = computed(() => s.value.format === 'clash' && templateModel.value === 'full')
 
 const showTemplate = computed(() => s.value.format === 'clash' || s.value.format === 'singbox')
 const showGeneral = computed(() => showTemplate.value && s.value.template !== 'proxies' && s.value.template !== 'original')
@@ -76,9 +82,13 @@ const templateModel = computed({
       />
     </Transition>
     <Transition name="slide">
+      <MExpansion v-if="showPriority" :title="t('rules.priority')" :icon="mdiSortVariant" :summary="enabledCount">
+        <RulePriority v-model="s.ruleSettings" :final-label="t('groups.final')" :custom-count="ruleCount" />
+      </MExpansion>
+    </Transition>
+    <Transition name="slide">
       <MExpansion v-if="showRules" :title="t('options.customRules')" :icon="mdiPlaylistEdit" :summary="ruleCount ? String(ruleCount) : ''">
-        <div class="body-small muted">{{ t('options.customRulesHint') }}</div>
-        <CodeEditor v-model="s.customRules" :label="t('options.customRules')" min-height="120px" :placeholder="'DOMAIN-SUFFIX,example.com,DIRECT\nDOMAIN-KEYWORD,openai,' + t('groups.ai')" />
+        <CustomRulesEditor v-model="s.customRules" v-model:mode="s.rulesEditor" :policies="policies" :proxy-label="t('groups.proxy')" />
       </MExpansion>
     </Transition>
     <Transition name="slide">
