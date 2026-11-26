@@ -5,10 +5,11 @@ import MSelect from '@/components/MSelect.vue'
 import MSwitch from '@/components/MSwitch.vue'
 import MTextField from '@/components/MTextField.vue'
 import MExpansion from '@/components/MExpansion.vue'
+import CodeEditor from '@/components/CodeEditor.vue'
 import { t } from '@/i18n'
 import type { OutputSettings } from '@/composables/output'
-import type { ClashTemplate, OutputFormat } from '@/core'
-import { mdiCogOutline, mdiFileTreeOutline, mdiFormatListBulleted, mdiLinkVariant, mdiCodeBraces, mdiLayersOutline, mdiPackageVariantClosed, mdiRoutes, mdiContentSaveOutline } from '@mdi/js'
+import { parseCustomRules, type ClashTemplate, type OutputFormat, type RegionGroupType } from '@/core'
+import { mdiCogOutline, mdiFileTreeOutline, mdiFormatListBulleted, mdiLinkVariant, mdiCodeBraces, mdiLayersOutline, mdiPackageVariantClosed, mdiRoutes, mdiContentSaveOutline, mdiPlaylistEdit } from '@mdi/js'
 
 const s = defineModel<OutputSettings>({ required: true })
 const props = defineProps<{ allowOriginal?: boolean }>()
@@ -31,8 +32,18 @@ const templates = computed(() => {
   return list
 })
 
+const regionTypes = computed<{ value: RegionGroupType; label: string }[]>(() => [
+  { value: 'url-test', label: t('options.rgUrlTest') },
+  { value: 'load-balance', label: t('options.rgLoadBalance') },
+  { value: 'fallback', label: t('options.rgFallback') },
+  { value: 'select', label: t('options.rgSelect') },
+])
+
+const ruleCount = computed(() => parseCustomRules(s.value.customRules ?? '').rules.length)
+
 const showTemplate = computed(() => s.value.format === 'clash' || s.value.format === 'singbox')
 const showGeneral = computed(() => showTemplate.value && s.value.template !== 'proxies' && s.value.template !== 'original')
+const showRules = computed(() => s.value.format === 'clash' && templateModel.value !== 'proxies')
 const templateModel = computed({
   get: () => (templates.value.some((x) => x.value === s.value.template) ? s.value.template : 'full'),
   set: (v: ClashTemplate) => (s.value.template = v),
@@ -57,6 +68,20 @@ const templateModel = computed({
       />
     </Transition>
     <Transition name="slide">
+      <MSelect
+        v-if="showGeneral && s.template === 'full' && s.regionGroups"
+        v-model="s.regionGroupType"
+        :options="regionTypes"
+        :label="t('options.regionGroupType')"
+      />
+    </Transition>
+    <Transition name="slide">
+      <MExpansion v-if="showRules" :title="t('options.customRules')" :icon="mdiPlaylistEdit" :summary="ruleCount ? String(ruleCount) : ''">
+        <div class="body-small muted">{{ t('options.customRulesHint') }}</div>
+        <CodeEditor v-model="s.customRules" :label="t('options.customRules')" min-height="120px" :placeholder="'DOMAIN-SUFFIX,example.com,DIRECT\nDOMAIN-KEYWORD,openai,' + t('groups.ai')" />
+      </MExpansion>
+    </Transition>
+    <Transition name="slide">
       <MExpansion v-if="showGeneral" :title="t('options.general')" :icon="mdiCogOutline" :summary="`:${s.mixedPort}${s.dns ? ' · DNS' : ''}`">
         <div class="grid2">
           <MTextField v-model="s.mixedPort" type="number" :label="t('options.mixedPort')" />
@@ -66,7 +91,8 @@ const templateModel = computed({
         <div v-if="s.format === 'clash'">
           <MSwitch v-model="s.allowLan" :label="t('options.allowLan')" />
           <MSwitch v-model="s.ipv6" :label="t('options.ipv6')" />
-          <MSwitch v-model="s.dns" :label="t('options.dns')" />
+          <MSwitch v-model="s.sniffer" :label="t('options.sniffer')" :description="t('options.snifferDesc')" />
+          <MSwitch v-model="s.dns" :label="t('options.dns')" :description="t('options.dnsDesc')" />
         </div>
       </MExpansion>
     </Transition>

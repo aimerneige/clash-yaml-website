@@ -31,6 +31,7 @@ const proc = usePersisted<PO>('convert.process', {
   udp: 'keep',
   insecure: 'keep',
   tfo: false,
+  maxRatio: 0,
 })
 const out = usePersisted<OutputSettings>('convert.output', { ...DEFAULT_OUTPUT })
 

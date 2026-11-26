@@ -1,10 +1,15 @@
 import type { Issue, OutputFormat, Proxy } from './types'
-import { buildClashConfig, dumpClashConfig, type ClashOptions } from './clash'
+import { buildClashConfig, dumpClashConfig, parseCustomRules, ruleTarget, type ClashOptions } from './clash'
 import { emitLinks } from './uri'
 import { encodeBase64 } from './base64'
 import { buildSingBox } from './singbox'
 
-export interface RenderOptions extends ClashOptions {}
+export interface RenderOptions extends Omit<ClashOptions, 'customRules'> {
+  /** 自定义规则原文，一行一条 */
+  customRulesText?: string
+}
+
+const BUILTIN_POLICIES = new Set(['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'COMPATIBLE', 'GLOBAL'])
 
 export interface RenderResult {
   text: string
@@ -18,7 +23,17 @@ export function render(proxies: Proxy[], format: OutputFormat, opts: RenderOptio
   const issues: Issue[] = []
   switch (format) {
     case 'clash': {
-      const cfg = buildClashConfig(proxies, opts)
+      const { customRulesText, ...rest } = opts
+      const custom = opts.template === 'proxies' ? { rules: [], invalid: [] } : parseCustomRules(customRulesText ?? '')
+      for (const line of custom.invalid) issues.push({ code: 'issue.badRule', detail: line })
+      const cfg = buildClashConfig(proxies, { ...rest, customRules: custom.rules })
+      if (custom.rules.length) {
+        const known = new Set<string>([...BUILTIN_POLICIES, ...(cfg.proxies ?? []).map((p: Proxy) => p.name), ...(cfg['proxy-groups'] ?? []).map((g: any) => g.name)])
+        for (const r of custom.rules) {
+          const target = ruleTarget(r)
+          if (target && !known.has(target)) issues.push({ code: 'issue.unknownPolicy', detail: r })
+        }
+      }
       return { text: dumpClashConfig(cfg), issues, ext: 'yaml', mime: 'text/yaml' }
     }
     case 'uri':

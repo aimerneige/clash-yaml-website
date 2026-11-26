@@ -4,10 +4,10 @@ import { parseInput } from '../src/core/parse'
 import { emitProxyLink, parseProxyLink } from '../src/core/uri'
 import { encodeBase64 } from '../src/core/base64'
 import { detectRegion } from '../src/core/region'
-import { processProxies, DEFAULT_EXCLUDE, applyNameTemplate, isInsecure } from '../src/core/process'
+import { processProxies, DEFAULT_EXCLUDE, applyNameTemplate, isInsecure, parseRatio } from '../src/core/process'
 import { render } from '../src/core/output'
 import { sanitizeConfig, restoreText } from '../src/core/sanitize'
-import { dumpClashConfig } from '../src/core/clash'
+import { dumpClashConfig, parseCustomRules, ruleTarget } from '../src/core/clash'
 
 const links = [
   'ss://' + encodeBase64('aes-256-gcm:pass@word', true) + '@1.2.3.4:8388#%F0%9F%87%AD%F0%9F%87%B0%20HK%2001',
@@ -66,8 +66,8 @@ describe('region', () => {
 })
 
 describe('process + render', () => {
-  const base = { include: '', exclude: DEFAULT_EXCLUDE, types: [], renames: [], emoji: 'add' as const, dedupe: true, sort: 'region' as const, udp: 'keep' as const, insecure: 'keep' as const, tfo: false }
-  const labels = { proxy: 'Proxy', auto: 'Auto', fallback: 'Fallback', final: 'Final', ai: 'AI', streaming: 'Streaming', telegram: 'Telegram', google: 'Google', microsoft: 'Microsoft', apple: 'Apple', ads: 'Ads', direct: 'Direct' }
+  const base = { include: '', exclude: DEFAULT_EXCLUDE, types: [], renames: [], emoji: 'add' as const, dedupe: true, sort: 'region' as const, udp: 'keep' as const, insecure: 'keep' as const, tfo: false, maxRatio: 0 }
+  const labels = { proxy: 'Proxy', auto: 'Auto', fallback: 'Fallback', final: 'Final', ai: 'AI', streaming: 'Streaming', telegram: 'Telegram', google: 'Google', microsoft: 'Microsoft', apple: 'Apple', games: 'Games', ads: 'Ads', direct: 'Direct', others: 'Others' }
 
   it('filters, dedupes, adds flags and renders clash', () => {
     const r = parseInput([...links, links[0], 'ss://' + encodeBase64('aes-128-gcm:x', true) + '@9.9.9.9:1#剩余流量 10G'].join('\n'))
@@ -146,7 +146,7 @@ describe('sanitize', () => {
 })
 
 describe('insecure nodes', () => {
-  const base = { include: '', exclude: '', types: [], renames: [], emoji: 'keep' as const, dedupe: false, sort: 'none' as const, udp: 'keep' as const, tfo: false }
+  const base = { include: '', exclude: '', types: [], renames: [], emoji: 'keep' as const, dedupe: false, sort: 'none' as const, udp: 'keep' as const, tfo: false, maxRatio: 0 }
   const mk = () =>
     [
       { name: 'a', type: 'trojan', server: 'a.com', port: 443, password: 'x', 'skip-cert-verify': true },
@@ -166,5 +166,63 @@ describe('insecure nodes', () => {
     expect(out).toHaveLength(3)
     expect(out.some((x) => isInsecure(x.proxy))).toBe(false)
     expect(input[0].proxy['skip-cert-verify']).toBe(true)
+  })
+})
+
+describe('ratio', () => {
+  it.each([
+    ['香港 01 | 0.5x', 0.5],
+    ['🇺🇸 美国 [2X]', 2],
+    ['日本 x3', 3],
+    ['新加坡 ×1.5', 1.5],
+    ['台湾 3倍', 3],
+    ['韩国 倍率:0.8', 0.8],
+    ['香港 IPLC 01', 1],
+    ['Box2 HK', 1],
+    ['剩余流量 10G', 1],
+  ])('%s -> %s', (name, r) => expect(parseRatio(name)).toBe(r))
+
+  it('filters by max ratio', () => {
+    const base = { include: '', exclude: '', types: [], renames: [], emoji: 'keep' as const, dedupe: false, sort: 'none' as const, udp: 'keep' as const, insecure: 'keep' as const, tfo: false }
+    const input = ['HK 01', 'HK 02 2x', 'HK 03 0.5x'].map((name, i) => ({ proxy: { name, type: 'ss', server: 's' + i, port: 1 }, originalName: name, region: null }))
+    expect(processProxies(input, { ...base, maxRatio: 1 }).map((x) => x.proxy.name)).toEqual(['HK 01', 'HK 03 0.5x'])
+    expect(processProxies(input, { ...base, maxRatio: 0 })).toHaveLength(3)
+  })
+})
+
+describe('custom rules', () => {
+  const labels = { proxy: 'Proxy', auto: 'Auto', fallback: 'Fallback', final: 'Final', ai: 'AI', streaming: 'Streaming', telegram: 'Telegram', google: 'Google', microsoft: 'Microsoft', apple: 'Apple', games: 'Games', ads: 'Ads', direct: 'Direct', others: 'Others' }
+  const proxies = [{ name: 'HK', type: 'ss', server: 'a', port: 1, cipher: 'aes-128-gcm', password: 'x' }]
+  const opts = { labels, regionGroups: [], mixedPort: 7890, allowLan: false, ipv6: false, dns: true, testUrl: 'x', interval: 300 }
+
+  it('parses lines', () => {
+    const r = parseCustomRules('# c\n- DOMAIN-SUFFIX, a.com ,DIRECT\n"DOMAIN,b.com,Proxy"\nbad line\nMATCH,Proxy\n\nAND,((DOMAIN,c.com),(NETWORK,UDP)),REJECT')
+    expect(r.rules).toEqual(['DOMAIN-SUFFIX,a.com,DIRECT', 'DOMAIN,b.com,Proxy', 'MATCH,Proxy', 'AND,((DOMAIN,c.com),(NETWORK,UDP)),REJECT'])
+    expect(r.invalid).toEqual(['bad line'])
+    expect(ruleTarget('AND,((DOMAIN,c.com),(NETWORK,UDP)),REJECT')).toBe('REJECT')
+    expect(ruleTarget('IP-CIDR,1.1.1.1/32,Proxy,no-resolve')).toBe('Proxy')
+  })
+
+  it('inserts before built-in rules and reports problems', () => {
+    const out = render(proxies, 'clash', { ...opts, template: 'full', customRulesText: 'DOMAIN,a.com,DIRECT\nDOMAIN,b.com,Nope\noops' })
+    const cfg: any = load(out.text)
+    expect(cfg.rules.slice(0, 3)).toEqual(['GEOSITE,private,DIRECT', 'GEOIP,private,DIRECT,no-resolve', 'DOMAIN,a.com,DIRECT'])
+    expect(out.issues.map((i) => i.code).sort()).toEqual(['issue.badRule', 'issue.unknownPolicy'])
+    expect(cfg['proxy-groups'].map((g: any) => g.name)).toContain('Games')
+    expect(cfg.dns['nameserver-policy']['geosite:cn,private']).toBeTruthy()
+    expect(cfg.sniffer.enable).toBe(true)
+  })
+
+  it('prepends to original config rules', () => {
+    const original = { 'proxy-groups': [{ name: 'G', type: 'select', proxies: ['HK'] }], rules: ['MATCH,G'] }
+    const out = render(proxies, 'clash', { ...opts, template: 'original', original, customRulesText: 'DOMAIN,a.com,G' })
+    expect((load(out.text) as any).rules).toEqual(['DOMAIN,a.com,G', 'MATCH,G'])
+    expect(out.issues).toEqual([])
+  })
+
+  it('region group types', () => {
+    const out = render(proxies, 'clash', { ...opts, template: 'full', regionGroups: [{ name: 'R', proxies: ['HK'] }], regionGroupType: 'load-balance' })
+    const g = (load(out.text) as any)['proxy-groups'].find((x: any) => x.name === 'R')
+    expect(g).toMatchObject({ type: 'load-balance', strategy: 'consistent-hashing' })
   })
 })

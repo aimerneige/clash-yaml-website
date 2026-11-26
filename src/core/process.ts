@@ -18,6 +18,8 @@ export interface ProcessOptions {
   /** 关闭了 TLS 证书验证的节点：保持 / 强制开启验证 / 直接移除 */
   insecure: InsecurePolicy
   tfo: boolean
+  /** 排除倍率高于该值的节点，0 表示不限制 */
+  maxRatio: number
 }
 
 export type InsecurePolicy = 'keep' | 'verify' | 'remove'
@@ -33,7 +35,29 @@ export function enforceCertVerify(p: Proxy) {
   if (p['plugin-opts'] && typeof p['plugin-opts'] === 'object') delete p['plugin-opts']['skip-cert-verify']
 }
 
-export const DEFAULT_EXCLUDE = '剩余|到期|流量|官网|过期|重置|套餐|Expire|Traffic|Remaining|Reset|官方|网址|客服|群组|频道'
+export const DEFAULT_EXCLUDE = '剩余|到期|流量|官网|过期|重置|套餐|有效期|公告|返利|邀请|失联|更新订阅|Expire|Traffic|Remaining|Reset|Website|官方|网址|客服|群组|频道'
+
+const NUM = String.raw`(\d+(?:\.\d+)?)`
+const RATIO_RES = [
+  // 倍率:1.5 / 倍率 2
+  new RegExp(String.raw`倍率\s*[:：]?\s*${NUM}`),
+  // 0.5x / 2X / 1.5× / 3倍
+  new RegExp(String.raw`(?:^|[^A-Za-z0-9.])${NUM}\s*(?:[xX×]|倍)(?![A-Za-z0-9])`),
+  // x2 / ×0.8
+  new RegExp(String.raw`(?:^|[^A-Za-z0-9.])[xX×]\s*${NUM}(?![A-Za-z0-9.])`),
+]
+
+/** 从节点名识别流量倍率（如 “香港 01 | 0.5x”、“x2”、“3倍”、“倍率:1.5”），识别不到返回 1 */
+export function parseRatio(name: string): number {
+  for (const re of RATIO_RES) {
+    const m = re.exec(name)
+    if (m) {
+      const n = Number(m[1])
+      if (Number.isFinite(n) && n > 0 && n <= 100) return n
+    }
+  }
+  return 1
+}
 
 export interface ProcessedProxy {
   proxy: Proxy
@@ -103,11 +127,13 @@ export function processProxies(input: ProcessedProxy[], opts: ProcessOptions): P
     })
     .filter(Boolean) as { re: RegExp; to: string }[]
 
+  const maxRatio = Number(opts.maxRatio) || 0
   let list = input.filter(({ proxy }) => {
     if (inc && !inc.test(proxy.name)) return false
     if (exc && exc.test(proxy.name)) return false
     if (opts.types.length && !opts.types.includes(proxy.type)) return false
     if (opts.insecure === 'remove' && isInsecure(proxy)) return false
+    if (maxRatio > 0 && parseRatio(proxy.name) > maxRatio) return false
     return true
   })
 

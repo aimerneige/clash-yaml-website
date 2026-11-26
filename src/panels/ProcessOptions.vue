@@ -21,6 +21,7 @@ const filterSummary = computed(() => {
   if (o.value.include) parts.push('+' + o.value.include)
   if (o.value.exclude) parts.push('−' + o.value.exclude)
   if (o.value.types.length) parts.push(o.value.types.join('/'))
+  if (Number(o.value.maxRatio) > 0) parts.push('≤' + o.value.maxRatio + 'x')
   return parts.join(' · ')
 })
 
@@ -78,6 +79,7 @@ const allTypes = computed(() => [...new Set([...props.types, ...o.value.types])]
           <MChip v-for="tp in allTypes" :key="tp" filter :selected="o.types.includes(tp)" @click="toggleType(tp)">{{ tp }}</MChip>
         </div>
       </div>
+      <MTextField v-model="o.maxRatio" type="number" :min="0" :label="t('options.maxRatio')" :supporting="t('options.maxRatioHint')" />
       <MSwitch v-model="o.dedupe" :label="t('options.dedupe')" :description="t('options.dedupeDesc')" />
     </MExpansion>
 

@@ -43,6 +43,7 @@ const opts = usePersisted('normalize.options', {
   groupBySource: false,
   types: [] as string[],
   insecure: 'keep' as InsecurePolicy,
+  maxRatio: 0,
 })
 const out = usePersisted<OutputSettings>('normalize.output', { ...DEFAULT_OUTPUT })
 
@@ -68,6 +69,7 @@ const afterFilter = computed(() =>
     udp: 'keep',
     insecure: opts.value.insecure,
     tfo: false,
+    maxRatio: opts.value.maxRatio,
   }),
 )
 
@@ -285,6 +287,7 @@ const regionLabel = (code: string) => (code === 'ZZ' ? `🌐 ${t('nodes.unknownR
                   <MChip v-for="tp in allTypes" :key="tp" filter :selected="opts.types.includes(tp)" @click="toggleType(tp)">{{ tp }}</MChip>
                 </div>
               </div>
+              <MTextField v-model="opts.maxRatio" type="number" :min="0" :label="t('options.maxRatio')" :supporting="t('options.maxRatioHint')" />
               <MSwitch v-model="opts.dedupe" :label="t('options.dedupe')" :description="t('options.dedupeDesc')" />
             </MExpansion>
 
