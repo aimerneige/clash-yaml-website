@@ -7,6 +7,7 @@ export type RuleCategoryId =
   | 'ads'
   | 'ai'
   | 'streaming'
+  | 'bahamut'
   | 'telegram'
   | 'google'
   | 'github'
@@ -30,7 +31,7 @@ interface CategoryDef {
   group?: keyof GroupLabels
 }
 
-const STREAMING = ['youtube', 'netflix', 'disney', 'hbo', 'primevideo', 'spotify', 'tiktok', 'bahamut']
+const STREAMING = ['youtube', 'netflix', 'disney', 'hbo', 'primevideo', 'spotify', 'tiktok']
 
 export const RULE_CATEGORIES: Record<Exclude<RuleCategoryId, 'custom'>, CategoryDef> = {
   ads: { domain: (L) => [`GEOSITE,category-ads-all,${L.ads}`], group: 'ads' },
@@ -40,6 +41,7 @@ export const RULE_CATEGORIES: Record<Exclude<RuleCategoryId, 'custom'>, Category
     ip: (L) => [`GEOIP,netflix,${L.streaming},no-resolve`],
     group: 'streaming',
   },
+  bahamut: { domain: (L) => [`GEOSITE,bahamut,${L.bahamut}`], group: 'bahamut' },
   telegram: { domain: (L) => [`GEOSITE,telegram,${L.telegram}`], ip: (L) => [`GEOIP,telegram,${L.telegram},no-resolve`], group: 'telegram' },
   google: { domain: (L) => [`GEOSITE,google,${L.google}`], ip: (L) => [`GEOIP,google,${L.google},no-resolve`], group: 'google' },
   github: { domain: (L) => [`GEOSITE,github,${L.proxy}`] },
@@ -54,7 +56,7 @@ export const RULE_CATEGORIES: Record<Exclude<RuleCategoryId, 'custom'>, Category
 }
 
 export const DEFAULT_RULE_ORDER: RuleCategoryId[] = [
-  'custom', 'ads', 'ai', 'streaming', 'telegram', 'google', 'github', 'microsoft', 'apple', 'games', 'global', 'cn',
+  'custom', 'ads', 'ai', 'streaming', 'bahamut', 'telegram', 'google', 'github', 'microsoft', 'apple', 'games', 'global', 'cn',
 ]
 
 export function defaultRuleSettings(): RuleSetting[] {
@@ -286,4 +288,121 @@ export function splitRule(rule: string): { type: string; value: string; target: 
     return { type, value: parts.slice(1).join(','), target: '', options: [] }
   }
   return { type, value: parts[1] ?? '', target: parts[2] ?? '', options: parts.slice(3) }
+}
+
+/* ---------------- 从原订阅提取特殊规则 ---------------- */
+
+export interface ExtractedRule {
+  raw: string
+  rule: string
+  category: 'top' | 'process'
+  originalTarget: string
+  mappedTarget: string
+}
+
+const SPECIAL_RULE_TYPES = new Set([
+  'PROCESS-NAME', 'PROCESS-PATH', 'PROCESS-NAME-REGEX', 'PROCESS-PATH-REGEX',
+  'DST-PORT', 'SRC-PORT', 'SRC-IP-CIDR', 'IN-PORT', 'IN-TYPE', 'NETWORK', 'UID', 'AND', 'OR', 'NOT',
+])
+const BULK_SKIP_TYPES = new Set(['MATCH', 'GEOSITE', 'GEOIP', 'RULE-SET', 'SUB-RULE'])
+const PRIVATE_LAN_VALUES = new Set([
+  '0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16', '172.16.0.0/12', '192.168.0.0/16',
+  '198.18.0.0/15', '198.18.0.0/16', '224.0.0.0/4', '240.0.0.0/4', '255.255.255.255/32', '::1/128', 'fc00::/7', 'fe80::/10', 'fd00::/8',
+  'localhost', 'ip6-localhost', 'ip6-loopback', 'local', 'lan', 'internal', 'home.arpa', 'acl4.ssr',
+])
+const BUILTIN_TARGETS = new Set(['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'COMPATIBLE', 'GLOBAL'])
+const BULK_RUN_THRESHOLD = 20
+
+/** 把原订阅中的策略组名称映射为当前模板可用的策略组 */
+export function mapRuleTarget(origTarget: string, labels: GroupLabels, knownPolicies?: string[]): string {
+  const t = origTarget.trim()
+  const known = knownPolicies?.length ? new Set([...BUILTIN_TARGETS, ...knownPolicies]) : null
+  if (BUILTIN_TARGETS.has(t) || (known && known.has(t))) return t
+  const fallback = !known || known.has(labels.proxy) ? labels.proxy : (knownPolicies!.find((p) => !BUILTIN_TARGETS.has(p)) ?? labels.proxy)
+  const pick = (g: string) => (!known || known.has(g) ? g : fallback)
+
+  if (/direct|直连|国内/i.test(t)) return 'DIRECT'
+  if (/reject|adblock|hijack|ban|广告|拦截|屏蔽/i.test(t)) return 'REJECT'
+  if (/\bai\b|openai|chatgpt|claude|gemini|copilot/i.test(t)) return pick(labels.ai)
+  if (/bahamut|动画疯|巴哈/i.test(t)) return pick(labels.bahamut)
+  if (/telegram|\btg\b|电报/i.test(t)) return pick(labels.telegram)
+  if (/google|谷歌/i.test(t)) return pick(labels.google)
+  if (/youtube|netflix|disney|hbo|prime\s*video|spotify|tiktok|bahamut|bilibili|mytv|emby|stream|media|video|流媒体|影视|番剧/i.test(t)) return pick(labels.streaming)
+  if (/microsoft|微软|onedrive|bing/i.test(t)) return pick(labels.microsoft)
+  if (/apple|苹果|icloud/i.test(t)) return pick(labels.apple)
+  if (/steam|epic|xbox|playstation|nintendo|blizzard|riot|game|游戏/i.test(t)) return pick(labels.games)
+  if (/final|match|漏网|兜底/i.test(t)) return pick(labels.final)
+  return fallback
+}
+
+function rewriteRuleTarget(parsed: ReturnType<typeof splitRule>, rawRule: string, mappedTarget: string): string {
+  if (/^(AND|OR|NOT)$/.test(parsed.type)) {
+    return rawRule.replace(/\)\s*,\s*[^,()]+((?:,[^()]*)?)$/, `),${mappedTarget}$1`)
+  }
+  const opts = [...parsed.options]
+  if ((parsed.type === 'IP-CIDR' || parsed.type === 'IP-CIDR6') && !opts.includes('no-resolve')) opts.push('no-resolve')
+  return [parsed.type, parsed.value, mappedTarget, ...opts].join(',')
+}
+
+/**
+ * 从原订阅庞大的内联规则中筛出值得保留的特殊规则：
+ * 1. top：在大段分类域名库之前的置顶特殊规则（如机场自建 DoH/API 直连、入口 IP 免回环、特定域名优先覆盖）
+ * 2. process：GEOSITE/GEOIP 无法替代的客户端进程、端口与复合逻辑规则
+ */
+export function extractSpecialRules(rawRules: unknown[], labels: GroupLabels, knownPolicies?: string[]): ExtractedRule[] {
+  if (!Array.isArray(rawRules) || !rawRules.length) return []
+  const items = rawRules
+    .filter((r): r is string => typeof r === 'string')
+    .map((raw) => {
+      const p = parseRuleLine(raw)
+      if (!p || 'invalid' in p) return null
+      return { raw: p.rule, parsed: splitRule(p.rule) }
+    })
+    .filter((x): x is NonNullable<typeof x> => !!x && !!x.parsed.target)
+
+  const out: ExtractedRule[] = []
+  const seen = new Set<string>()
+  const push = (raw: string, parsed: ReturnType<typeof splitRule>, category: 'top' | 'process') => {
+    if (PRIVATE_LAN_VALUES.has(parsed.value.toLowerCase())) return
+    const mappedTarget = mapRuleTarget(parsed.target, labels, knownPolicies)
+    const rule = rewriteRuleTarget(parsed, raw, mappedTarget)
+    if (seen.has(rule)) return
+    seen.add(rule)
+    out.push({ raw, rule, category, originalTarget: parsed.target, mappedTarget })
+  }
+
+  // 1. 扫描开头的短规则段（遇到 >=20 条同目标的大段分类列表或 GEOSITE/GEOIP 即停止）
+  let i = 0
+  while (i < items.length) {
+    const cur = items[i]
+    if (BULK_SKIP_TYPES.has(cur.parsed.type)) break
+    if (SPECIAL_RULE_TYPES.has(cur.parsed.type)) {
+      i++
+      continue
+    }
+    const target = cur.parsed.target
+    const run: typeof items = []
+    let j = i
+    while (j < items.length) {
+      const it = items[j]
+      if (BULK_SKIP_TYPES.has(it.parsed.type)) break
+      if (SPECIAL_RULE_TYPES.has(it.parsed.type)) {
+        j++
+        continue
+      }
+      if (it.parsed.target !== target) break
+      run.push(it)
+      j++
+    }
+    if (run.length >= BULK_RUN_THRESHOLD || run.some((x) => x.parsed.value.toLowerCase() === 'acl4.ssr')) break
+    for (const r of run) push(r.raw, r.parsed, 'top')
+    i = j
+  }
+
+  // 2. 提取全量进程、端口与逻辑规则
+  for (const it of items) {
+    if (SPECIAL_RULE_TYPES.has(it.parsed.type)) push(it.raw, it.parsed, 'process')
+  }
+
+  return out
 }

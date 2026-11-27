@@ -20,6 +20,27 @@ export interface ProcessOptions {
   tfo: boolean
   /** 排除倍率高于该值的节点，0 表示不限制 */
   maxRatio: number
+  /** 排除端口异常（<=1）、回环地址或纯流量配额等无效占位节点 */
+  dropPlaceholders?: boolean
+  /** 将节点 server 中命中的 Clash hosts 别名替换为真实目标地址 */
+  resolveHosts?: boolean
+  /** 供 resolveHosts 使用的域名映射（小写域名 -> 目标地址） */
+  hostsMap?: Map<string, string>
+  /** 按地区排除的地区代码列表（在视图层二次过滤以保留地区统计标签） */
+  excludedRegions?: string[]
+}
+
+const DUMMY_SERVER_RE = /^(0\.0\.0\.[01]|127\.\d+\.\d+\.\d+|::1?|localhost)$/i
+// 如 “122.52 G | 500.00 G”、“📊 10.5 GB / 200 GB” 这类纯流量配额信息假节点
+const QUOTA_BANNER_RE = /^\s*(?:[^\w\u4e00-\u9fa5]+\s*)?\d+(?:\.\d+)?\s*[KMGTPE]i?B?\s*[|/｜]\s*\d+(?:\.\d+)?\s*[KMGTPE]i?B?\s*$/i
+
+/** 判断是否为机场下发的无效占坑/套餐信息假节点（如未解锁套餐的 port: 1 节点、纯配额行） */
+export function isPlaceholderProxy(p: Proxy): boolean {
+  const port = Number(p.port)
+  if (!Number.isFinite(port) || port <= 1 || port > 65535) return true
+  if (DUMMY_SERVER_RE.test(String(p.server ?? '').trim())) return true
+  if (QUOTA_BANNER_RE.test(String(p.name ?? ''))) return true
+  return false
 }
 
 export type InsecurePolicy = 'keep' | 'verify' | 'remove'
@@ -64,6 +85,8 @@ export interface ProcessedProxy {
   originalName: string
   region: string | null
   source?: string
+  /** 该节点所属订阅附带的 hosts 映射（多订阅合并时按各自来源展开） */
+  hostsMap?: Map<string, string>
 }
 
 export function compileRegex(src: string): RegExp | null {
@@ -129,6 +152,7 @@ export function processProxies(input: ProcessedProxy[], opts: ProcessOptions): P
 
   const maxRatio = Number(opts.maxRatio) || 0
   let list = input.filter(({ proxy }) => {
+    if (opts.dropPlaceholders && isPlaceholderProxy(proxy)) return false
     if (inc && !inc.test(proxy.name)) return false
     if (exc && exc.test(proxy.name)) return false
     if (opts.types.length && !opts.types.includes(proxy.type)) return false
@@ -136,6 +160,15 @@ export function processProxies(input: ProcessedProxy[], opts: ProcessOptions): P
     if (maxRatio > 0 && parseRatio(proxy.name) > maxRatio) return false
     return true
   })
+
+  if (opts.resolveHosts) {
+    list = list.map((item) => {
+      const map = item.hostsMap ?? opts.hostsMap
+      const mapped = map?.get(String(item.proxy.server).trim().toLowerCase())
+      if (!mapped) return item
+      return { ...item, proxy: { ...item.proxy, server: mapped } }
+    })
+  }
 
   if (opts.dedupe) {
     const seen = new Set<string>()

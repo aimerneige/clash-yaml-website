@@ -9,21 +9,52 @@ import MChip from '@/components/MChip.vue'
 import MButton from '@/components/MButton.vue'
 import MIconButton from '@/components/MIconButton.vue'
 import InsecureOption from './InsecureOption.vue'
-import { t } from '@/i18n'
-import { isValidRegex, DEFAULT_EXCLUDE, type ProcessOptions } from '@/core'
+import { locale, t } from '@/i18n'
+import { flagOf, isValidRegex, regionName, DEFAULT_EXCLUDE, type ProcessOptions } from '@/core'
 import { mdiFilterVariant, mdiRenameOutline, mdiTune, mdiShieldLockOutline, mdiPlus, mdiDeleteOutline, mdiRestore, mdiSort, mdiArrowRight } from '@mdi/js'
 
 const o = defineModel<ProcessOptions>({ required: true })
-const props = defineProps<{ types: string[]; insecureNames: string[]; hideRename?: boolean; hideInclude?: boolean }>()
+const props = defineProps<{
+  types: string[]
+  insecureNames: string[]
+  placeholderCount?: number
+  regionStats?: [string, number][]
+  hideRename?: boolean
+  hideInclude?: boolean
+}>()
+
+const dropPlaceholders = computed({
+  get: () => o.value.dropPlaceholders !== false,
+  set: (v: boolean) => (o.value.dropPlaceholders = v),
+})
+const resolveHosts = computed({
+  get: () => o.value.resolveHosts !== false,
+  set: (v: boolean) => (o.value.resolveHosts = v),
+})
 
 const filterSummary = computed(() => {
   const parts: string[] = []
   if (o.value.include) parts.push('+' + o.value.include)
   if (o.value.exclude) parts.push('−' + o.value.exclude)
+  if (o.value.excludedRegions?.length) parts.push('−' + o.value.excludedRegions.slice(0, 3).join('/') + (o.value.excludedRegions.length > 3 ? '…' : ''))
   if (o.value.types.length) parts.push(o.value.types.join('/'))
   if (Number(o.value.maxRatio) > 0) parts.push('≤' + o.value.maxRatio + 'x')
   return parts.join(' · ')
 })
+
+function toggleRegion(code: string) {
+  const set = new Set(o.value.excludedRegions ?? [])
+  set.has(code) ? set.delete(code) : set.add(code)
+  o.value.excludedRegions = [...set]
+}
+
+function invertRegions() {
+  if (!props.regionStats?.length) return
+  const cur = new Set(o.value.excludedRegions ?? [])
+  o.value.excludedRegions = props.regionStats.map(([code]) => code).filter((c) => !cur.has(c))
+}
+
+const regionLabel = (code: string) => (code === 'ZZ' ? `🌐 ${t('nodes.unknownRegion')}` : `${flagOf(code)} ${regionName(code, locale.value)}`)
 
 function toggleType(tp: string) {
   const set = new Set(o.value.types)
@@ -72,6 +103,26 @@ const allTypes = computed(() => [...new Set([...props.types, ...o.value.types])]
           />
         </template>
       </MTextField>
+      <div v-if="(regionStats?.length ?? 0) > 1">
+        <div class="sub-bar">
+          <span class="label-medium muted">{{ t('options.regions') }} · {{ t('options.regionsHint') }}</span>
+          <span class="sub-actions">
+            <MButton variant="text" size="sm" @click="invertRegions">{{ t('options.regionsInvert') }}</MButton>
+            <MButton v-if="o.excludedRegions?.length" variant="text" size="sm" @click="o.excludedRegions = []">{{ t('common.reset') }}</MButton>
+          </span>
+        </div>
+        <div class="row">
+          <MChip
+            v-for="[code, n] in regionStats"
+            :key="code"
+            filter
+            :selected="!(o.excludedRegions ?? []).includes(code)"
+            @click="toggleRegion(code)"
+          >
+            {{ regionLabel(code) }} <span class="count">{{ n }}</span>
+          </MChip>
+        </div>
+      </div>
       <div v-if="allTypes.length > 1 || o.types.length">
         <div class="label-medium muted sub">{{ t('options.types') }}</div>
         <div class="row">
@@ -80,6 +131,11 @@ const allTypes = computed(() => [...new Set([...props.types, ...o.value.types])]
         </div>
       </div>
       <MTextField v-model="o.maxRatio" type="number" :min="0" :label="t('options.maxRatio')" :supporting="t('options.maxRatioHint')" />
+      <MSwitch
+        v-model="dropPlaceholders"
+        :label="placeholderCount ? `${t('options.dropPlaceholders')} ${t('options.dropPlaceholdersCount', { n: placeholderCount })}` : t('options.dropPlaceholders')"
+        :description="t('options.dropPlaceholdersDesc')"
+      />
       <MSwitch v-model="o.dedupe" :label="t('options.dedupe')" :description="t('options.dedupeDesc')" />
     </MExpansion>
 
@@ -115,12 +171,22 @@ const allTypes = computed(() => [...new Set([...props.types, ...o.value.types])]
     <MExpansion :title="t('options.advanced')" :icon="mdiTune">
       <MSelect v-model="o.udp" :options="tri" :label="t('options.udp')" />
       <MSwitch v-model="o.tfo" :label="t('options.tfo')" />
+      <MSwitch v-model="resolveHosts" :label="t('options.resolveHosts')" :description="t('options.resolveHostsDesc')" />
     </MExpansion>
   </div>
 </template>
 
 <style scoped>
 .sub { margin: 0 0 8px 4px; }
+.sub-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px; margin: 0 0 6px 4px; }
+.sub-actions { display: flex; gap: 2px; }
+.count {
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: 8px;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  font-size: 11px;
+}
 .rules { display: flex; flex-direction: column; gap: 8px; }
 .rule { display: grid; grid-template-columns: 1fr auto 1fr auto; align-items: start; gap: 8px; }
 .rule .arrow { height: 48px; display: grid; place-items: center; color: var(--md-sys-color-on-surface-variant); }

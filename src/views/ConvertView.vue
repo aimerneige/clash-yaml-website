@@ -6,7 +6,10 @@ import OutputOptions from '@/panels/OutputOptions.vue'
 import ProcessOptions from '@/panels/ProcessOptions.vue'
 import PageHeader from '@/panels/PageHeader.vue'
 import { t, locale } from '@/i18n'
-import { parseInput, processProxies, isInsecure, render, DEFAULT_EXCLUDE, type ProcessOptions as PO } from '@/core'
+import {
+  REGIONS, hasCustomEntryDns, isInsecure, isPlaceholderProxy, parseInput, processProxies, render, resolveHostsMap,
+  DEFAULT_EXCLUDE, type ProcessOptions as PO,
+} from '@/core'
 import { usePersisted } from '@/composables/persist'
 import { DEFAULT_OUTPUT, renderOptions, type OutputSettings } from '@/composables/output'
 import { SAMPLE } from '@/composables/sample'
@@ -32,19 +35,43 @@ const proc = usePersisted<PO>('convert.process', {
   insecure: 'keep',
   tfo: false,
   maxRatio: 0,
+  dropPlaceholders: true,
+  resolveHosts: true,
+  excludedRegions: [],
 })
 const out = usePersisted<OutputSettings>('convert.output', { ...DEFAULT_OUTPUT })
 
 const parsed = computed(() => parseInput(debounced.value))
 const types = computed(() => [...new Set(parsed.value.proxies.map((p) => p.type))])
 const insecureNames = computed(() => parsed.value.proxies.filter(isInsecure).map((p) => p.name))
+const placeholderCount = computed(() => parsed.value.proxies.filter(isPlaceholderProxy).length)
+const hostsMap = computed(() => resolveHostsMap(parsed.value.config?.hosts))
+const hasEntryDns = computed(() => hasCustomEntryDns([parsed.value.config]))
+const sourceRules = computed(() => (Array.isArray(parsed.value.config?.rules) ? parsed.value.config!.rules : []))
 
-const processed = computed(() =>
+const regionOrder = new Map(REGIONS.map((r, i) => [r.code, i]))
+
+const afterFilter = computed(() =>
   processProxies(
-    parsed.value.proxies.map((p) => ({ proxy: p, originalName: p.name, region: null })),
-    proc.value,
+    parsed.value.proxies.map((p) => ({ proxy: p, originalName: p.name, region: null, hostsMap: hostsMap.value })),
+    {
+      ...proc.value,
+      dropPlaceholders: proc.value.dropPlaceholders !== false,
+      resolveHosts: proc.value.resolveHosts !== false,
+    },
   ),
 )
+
+const regionStats = computed(() => {
+  const m = new Map<string, number>()
+  for (const x of afterFilter.value) m.set(x.region ?? 'ZZ', (m.get(x.region ?? 'ZZ') ?? 0) + 1)
+  return [...m.entries()].sort((a, b) => (regionOrder.get(a[0]) ?? 999) - (regionOrder.get(b[0]) ?? 999))
+})
+
+const processed = computed(() => {
+  const excluded = new Set(proc.value.excludedRegions ?? [])
+  return excluded.size ? afterFilter.value.filter((x) => !excluded.has(x.region ?? 'ZZ')) : afterFilter.value
+})
 
 const result = computed(() => {
   const list = processed.value
@@ -73,8 +100,20 @@ const filename = computed(() => {
         <section class="card">
           <h2 class="title-large card-title">{{ t('common.options') }}</h2>
           <div class="stack">
-            <OutputOptions v-model="out" :policies="result.policies" :allow-original="parsed.format === 'clash' && !!parsed.config?.['proxy-groups']" />
-            <ProcessOptions v-model="proc" :types="types" :insecure-names="insecureNames" />
+            <OutputOptions
+              v-model="out"
+              :policies="result.policies"
+              :source-rules="sourceRules"
+              :has-entry-dns="hasEntryDns"
+              :allow-original="parsed.format === 'clash' && !!parsed.config?.['proxy-groups']"
+            />
+            <ProcessOptions
+              v-model="proc"
+              :types="types"
+              :insecure-names="insecureNames"
+              :placeholder-count="placeholderCount"
+              :region-stats="regionStats"
+            />
           </div>
         </section>
       </div>

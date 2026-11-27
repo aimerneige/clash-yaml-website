@@ -43,6 +43,14 @@ const PORT_KEYS = new Set(['port', 'server_port', 'ports'])
 
 const IPV4_RE = /^\d{1,3}(\.\d{1,3}){3}$/
 const IPV6_RE = /^[0-9a-f:]+:[0-9a-f:.]*$/i
+const LOOPBACK_RE = /^(0\.0\.0\.[01]|127\.\d+\.\d+\.\d+|::1?|localhost)$/i
+const UUID_PREFIX_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\./i
+
+const PUBLIC_DNS_DOMAINS = [
+  'alidns.com', 'doh.pub', 'dns.pub', 'dot.pub', '360.cn', 'nextdns.io', 'adguard-dns.com', 'adguard.com',
+  'cloudflare-dns.com', 'one.one.one.one', 'dns.google', 'google.com', 'quad9.net', 'opendns.com',
+  'cleanbrowsing.org', 'controld.com', 'mullvad.net',
+]
 
 class Masker {
   entries: MaskEntry[] = []
@@ -81,10 +89,20 @@ function fakeIPv4(n: number) {
 }
 
 function maskHost(m: Masker, kind: MaskKind, value: string): string {
-  if (!value || value === '0.0.0.0' || value === '127.0.0.1' || value === 'localhost') return value
+  if (!value || LOOPBACK_RE.test(value.trim())) return value
   if (IPV4_RE.test(value)) return m.mask(kind, 'ipv4', value, fakeIPv4)
   if (IPV6_RE.test(value)) return m.mask(kind, 'ipv6', value, (n) => `2001:db8::${n.toString(16)}`)
   return m.mask(kind, 'host', value.toLowerCase(), (n) => `host-${n}.redacted.invalid`)
+}
+
+/** 保留前导 *. 或 +. 通配符并脱敏主机名或 IP */
+function maskHostPattern(m: Masker, kind: MaskKind, raw: string): string {
+  const trimmed = raw.trim()
+  const mp = /^([*+]\.)(.*)$/.exec(trimmed)
+  const prefix = mp ? mp[1] : ''
+  const core = mp ? mp[2] : trimmed
+  if (!core || core.includes('*') || LOOPBACK_RE.test(core)) return raw
+  return prefix + maskHost(m, kind, core)
 }
 
 function maskCredential(m: Masker, key: string, value: string): string {
@@ -98,22 +116,39 @@ function maskUrl(m: Masker, value: string): string {
   return m.mask('url', 'url', value, (n) => `https://subscription.redacted.invalid/${n}`)
 }
 
-/** DoH / DoT 等地址里常带账户 ID（如 NextDNS），只替换路径与可疑子域 */
-function maskDns(m: Masker, value: string): string {
+/** DoH / DoT 等地址里常带账户 ID（如 NextDNS）或机场自建私有域名，脱敏路径与私有主机名 */
+function maskDns(m: Masker, value: string, maskPrivateHost = true): string {
   const mm = /^(https|tls|quic|h3):\/\/([^/:#?]+)(:\d+)?(\/[^#]*)?(#.*)?$/.exec(value)
   if (!mm) return value
   const [, scheme, host, port = '', path = '', hash = ''] = mm
+  const lowerHost = host.toLowerCase()
+  const isPublicProvider = PUBLIC_DNS_DOMAINS.some((d) => lowerHost === d || lowerHost.endsWith('.' + d))
+  const isIp = IPV4_RE.test(lowerHost) || IPV6_RE.test(lowerHost.replace(/^\[|\]$/g, ''))
   let newHost = host
-  const first = host.split('.')[0]
-  if (host.split('.').length > 2 && /^(?=.*\d)[a-z0-9]{6,}$/i.test(first)) {
-    newHost = host.replace(first, m.mask('dns', 'dnsid', first, (n) => `redacted${n}`))
+  if (!isPublicProvider && !isIp && !LOOPBACK_RE.test(lowerHost) && maskPrivateHost) {
+    newHost = maskHost(m, 'dns', lowerHost)
+  } else {
+    const first = host.split('.')[0]
+    if (host.split('.').length > 2 && /^(?=.*\d)[a-z0-9]{6,}$/i.test(first)) {
+      newHost = host.replace(first, m.mask('dns', 'dnsid', first, (n) => `redacted${n}`))
+    }
   }
   let newPath = path
   if (path && !/^\/(dns-query|resolve)?\/?$/.test(path)) {
-    newPath = '/' + m.mask('dns', 'dnspath', path, (n) => `redacted-${n}`)
+    newPath = '/' + m.mask('dns', 'dnspath', path.slice(1), (n) => `redacted-${n}`)
   }
   if (newHost === host && newPath === path) return value
   return `${scheme}://${newHost}${port}${newPath}${hash}`
+}
+
+function maskFakeIpFilterItem(m: Masker, item: string): string {
+  const core = item.trim().replace(/^[*+]\./, '').toLowerCase()
+  if (!core || core.includes('*')) return item
+  // 仅脱敏已识别的节点/hosts/私有 DNS 域名，或明显的 UUID 专属入口子域，保留公共白名单规则
+  if (m.lookup('host', core) || UUID_PREFIX_RE.test(core)) {
+    return maskHostPattern(m, 'hostname', item)
+  }
+  return item
 }
 
 function isPlainObject(v: any): v is Record<string, any> {
@@ -161,15 +196,33 @@ export function sanitizeConfig(input: any, opts: SanitizeOptions, lang = 'en'): 
     }
   }
 
-  // 2. 递归遍历
+  // 2. 先脱敏顶层 hosts 映射与节点列表，使后续 dns.fake-ip-filter 和 rules 能关联同一占位符
+  if ((opts.servers || opts.hostnames) && isPlainObject(config?.hosts)) {
+    const nextHosts: Record<string, any> = {}
+    for (const [k, v] of Object.entries(config.hosts)) {
+      const mk = maskHostPattern(m, 'server', k)
+      nextHosts[mk] = Array.isArray(v)
+        ? v.map((x) => (typeof x === 'string' ? maskHostPattern(m, 'server', x) : x))
+        : typeof v === 'string'
+          ? maskHostPattern(m, 'server', v)
+          : v
+    }
+    config.hosts = nextHosts
+  }
+
+  // 3. 递归遍历
   const walk = (node: any, path: string[]): any => {
     if (Array.isArray(node)) return node.map((x) => walk(x, path))
     if (!isPlainObject(node)) return node
     const parentKey = path[path.length - 1]
-    for (const key of Object.keys(node)) {
+    // 保证 proxies 先于 dns 处理，使 fake-ip-filter 能命中已记录的节点域名
+    const keys = Object.keys(node).sort((a, b) => (a === 'proxies' ? -1 : b === 'proxies' ? 1 : 0))
+    for (const key of keys) {
       const v = node[key]
       const here = [...path, key]
-      if (opts.urls && key === 'url' && typeof v === 'string' && path.includes('proxy-providers')) {
+      if (key === 'hosts' && path.length === 0) {
+        continue
+      } else if (opts.urls && key === 'url' && typeof v === 'string' && path.includes('proxy-providers')) {
         node[key] = maskUrl(m, v)
       } else if (opts.urls && key === 'url' && typeof v === 'string' && path.includes('rule-providers') && v.includes('?')) {
         node[key] = m.mask('url', 'rurl', v, () => v.slice(0, v.indexOf('?')))
@@ -177,13 +230,24 @@ export function sanitizeConfig(input: any, opts: SanitizeOptions, lang = 'en'): 
         node[key] = Array.isArray(v)
           ? v.map((x: string) => m.mask('secret', 'auth', String(x), (n) => `user${n}:REDACTED_${n}`))
           : m.mask('secret', 'secret', String(v), (n) => `REDACTED_SECRET_${n}`)
+      } else if (path[0] === 'dns' && key === 'fake-ip-filter' && Array.isArray(v)) {
+        if (opts.servers || opts.hostnames || opts.dns) {
+          node[key] = v.map((x: any) => (typeof x === 'string' ? maskFakeIpFilterItem(m, x) : x))
+        }
       } else if (opts.dns && path[0] === 'dns' && Array.isArray(v) && v.every((x) => typeof x === 'string')) {
-        node[key] = v.map((x: string) => maskDns(m, x))
+        node[key] = v.map((x: string) => maskDns(m, x, opts.servers || opts.hostnames || opts.dns))
       } else if (opts.dns && path[0] === 'dns' && isPlainObject(v) && key === 'nameserver-policy') {
+        const nextPolicy: Record<string, any> = {}
         for (const k of Object.keys(v)) {
           const val = v[k]
-          v[k] = Array.isArray(val) ? val.map((x: any) => (typeof x === 'string' ? maskDns(m, x) : x)) : typeof val === 'string' ? maskDns(m, val) : val
+          const mk = (opts.servers || opts.hostnames) && m.lookup('host', k.toLowerCase()) ? maskHost(m, 'hostname', k) : k
+          nextPolicy[mk] = Array.isArray(val)
+            ? val.map((x: any) => (typeof x === 'string' ? maskDns(m, x, opts.servers || opts.hostnames || opts.dns) : x))
+            : typeof val === 'string'
+              ? maskDns(m, val, opts.servers || opts.hostnames || opts.dns)
+              : val
         }
+        node[key] = nextPolicy
       } else if (opts.credentials && CREDENTIAL_KEYS.has(key) && (typeof v === 'string' || typeof v === 'number') && path[0] !== 'dns') {
         node[key] = maskCredential(m, key, String(v))
       } else if (opts.credentials && (key === 'ip' || key === 'ipv6') && typeof v === 'string' && node.type === 'wireguard') {
@@ -211,6 +275,30 @@ export function sanitizeConfig(input: any, opts: SanitizeOptions, lang = 'en'): 
     return node
   }
   walk(config, [])
+
+  // 4. 若 rules 中直接引用了已识别的私有服务器/私有 DoH 域名或 IP，同步替换为对应占位符
+  if ((opts.servers || opts.hostnames || opts.dns) && Array.isArray(config?.rules)) {
+    config.rules = config.rules.map((r: any) => {
+      if (typeof r !== 'string') return r
+      const parts = r.split(',')
+      if ((parts[0] === 'DOMAIN' || parts[0] === 'DOMAIN-SUFFIX') && parts[1]) {
+        const clean = parts[1].trim().toLowerCase()
+        if (m.lookup('host', clean)) {
+          parts[1] = maskHost(m, 'hostname', clean)
+          return parts.join(',')
+        }
+      } else if ((parts[0] === 'IP-CIDR' || parts[0] === 'IP-CIDR6') && parts[1]) {
+        const [ip, mask] = parts[1].trim().split('/')
+        const ns = parts[0] === 'IP-CIDR6' ? 'ipv6' : 'ipv4'
+        if (ip && m.lookup(ns, ip)) {
+          const maskedIp = maskHost(m, 'server', ip)
+          parts[1] = mask !== undefined ? `${maskedIp}/${mask}` : maskedIp
+          return parts.join(',')
+        }
+      }
+      return r
+    })
+  }
 
   return { config, entries: m.entries, stats: m.stats }
 }

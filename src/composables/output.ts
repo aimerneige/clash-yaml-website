@@ -1,16 +1,18 @@
 import { messages, locale } from '@/i18n'
 import type { ClashTemplate, OutputFormat, ProcessedProxy, RegionGroupType, RenderOptions } from '@/core'
-import { defaultRuleSettings, flagOf, groupByRegion, regionName, type RuleSetting } from '@/core'
+import { REGIONS, defaultRuleSettings, flagOf, groupByRegion, regionName, type RuleSetting } from '@/core'
 
 export interface OutputSettings {
   format: OutputFormat
   template: ClashTemplate
   regionGroups: boolean
   regionGroupType: RegionGroupType
+  autoGroups: boolean
   mixedPort: number
   allowLan: boolean
   ipv6: boolean
   dns: boolean
+  preserveEntryDns: boolean
   sniffer: boolean
   testUrl: string
   interval: number
@@ -27,10 +29,12 @@ export const DEFAULT_OUTPUT: OutputSettings = {
   template: 'full',
   regionGroups: true,
   regionGroupType: 'url-test',
+  autoGroups: true,
   mixedPort: 7890,
   allowLan: false,
   ipv6: false,
   dns: true,
+  preserveEntryDns: true,
   sniffer: true,
   testUrl: 'https://www.gstatic.com/generate_204',
   interval: 300,
@@ -39,15 +43,18 @@ export const DEFAULT_OUTPUT: OutputSettings = {
   rulesEditor: 'visual',
 }
 
-/** 每个地区一个分组；识别不出地区的节点归入“其他地区”（只有存在其他地区分组时才生成） */
+const REGION_ORDER = new Map(REGIONS.map((r, i) => [r.code, i]))
+
+/** 每个地区一个分组（按主力地区优先级排列）；识别不出地区的节点归入“其他地区”（只有存在其他地区分组时才生成） */
 export function regionGroupsOf(list: ProcessedProxy[]) {
-  const groups: { name: string; proxies: string[] }[] = []
+  const groups: { code: string; name: string; proxies: string[] }[] = []
   let others: string[] = []
-  for (const [code, names] of groupByRegion(list)) {
+  const entries = [...groupByRegion(list).entries()].sort((a, b) => (REGION_ORDER.get(a[0]) ?? 999) - (REGION_ORDER.get(b[0]) ?? 999))
+  for (const [code, names] of entries) {
     if (code === 'ZZ') others = names
-    else groups.push({ name: `${flagOf(code)} ${regionName(code, locale.value)}`, proxies: names })
+    else groups.push({ code, name: `${flagOf(code)} ${regionName(code, locale.value)}`, proxies: names })
   }
-  if (groups.length && others.length) groups.push({ name: messages.value.groups.others, proxies: others })
+  if (groups.length && others.length) groups.push({ code: 'ZZ', name: messages.value.groups.others, proxies: others })
   return groups
 }
 
@@ -61,6 +68,7 @@ export function renderOptions(
     labels: { ...messages.value.groups },
     regionGroups: s.regionGroups ? regionGroupsOf(list) : [],
     regionGroupType: s.regionGroupType,
+    autoGroups: s.autoGroups !== false,
     sniffer: s.sniffer,
     customRulesText: s.customRules,
     ruleSettings: s.ruleSettings,
@@ -68,6 +76,7 @@ export function renderOptions(
     allowLan: s.allowLan,
     ipv6: s.ipv6,
     dns: s.dns,
+    preserveEntryDns: s.preserveEntryDns,
     testUrl: s.testUrl || DEFAULT_OUTPUT.testUrl,
     interval: Number(s.interval) || 300,
     ...extra,

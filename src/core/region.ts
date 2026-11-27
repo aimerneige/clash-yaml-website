@@ -30,7 +30,7 @@ export const REGIONS: Region[] = [
   R('DE', '德国', 'Germany', 'ドイツ', ['德国', '德國', '法兰克福', 'ドイツ'], ['Germany', 'Frankfurt'], ['DEU']),
   R('FR', '法国', 'France', 'フランス', ['法国', '法國', '巴黎', 'フランス'], ['France', 'Paris'], ['FRA']),
   R('NL', '荷兰', 'Netherlands', 'オランダ', ['荷兰', '荷蘭', '阿姆斯特丹', 'オランダ'], ['Netherlands', 'Amsterdam', 'Holland'], ['NLD']),
-  R('RU', '俄罗斯', 'Russia', 'ロシア', ['俄罗斯', '俄羅斯', '莫斯科', 'ロシア'], ['Russia', 'Moscow'], ['RUS']),
+  R('RU', '俄罗斯', 'Russia', 'ロシア', ['俄罗斯', '俄羅斯', '莫斯科', '圣彼得堡', '聖彼得堡', 'ロシア'], ['Russia', 'Moscow', 'Petersburg'], ['RUS']),
   R('IN', '印度', 'India', 'インド', ['印度', '孟买', 'インド'], ['India', 'Mumbai'], ['IND']),
   R('AU', '澳大利亚', 'Australia', 'オーストラリア', ['澳大利亚', '澳洲', '悉尼', '墨尔本', 'オーストラリア'], ['Australia', 'Sydney', 'Melbourne'], ['AUS']),
   R('TR', '土耳其', 'Turkey', 'トルコ', ['土耳其', '伊斯坦布尔', 'トルコ'], ['Turkey', 'Türkiye', 'Istanbul'], ['TUR']),
@@ -49,6 +49,9 @@ export const REGIONS: Region[] = [
   R('UA', '乌克兰', 'Ukraine', 'ウクライナ', ['乌克兰', '烏克蘭', 'ウクライナ'], ['Ukraine', 'Kyiv'], ['UKR']),
   R('IE', '爱尔兰', 'Ireland', 'アイルランド', ['爱尔兰', '愛爾蘭', 'アイルランド'], ['Ireland', 'Dublin'], ['IRL']),
   R('FI', '芬兰', 'Finland', 'フィンランド', ['芬兰', '芬蘭', 'フィンランド'], ['Finland', 'Helsinki'], ['FIN']),
+  R('AT', '奥地利', 'Austria', 'オーストリア', ['奥地利', '奧地利', '维也纳', 'オーストリア'], ['Austria', 'Vienna'], ['AUT']),
+  R('HU', '匈牙利', 'Hungary', 'ハンガリー', ['匈牙利', '布达佩斯', 'ハンガリー'], ['Hungary', 'Budapest'], ['HUN']),
+  R('BG', '保加利亚', 'Bulgaria', 'ブルガリア', ['保加利亚', '保加利亞', '索非亚', 'ブルガリア'], ['Bulgaria', 'Sofia'], ['BGR']),
   R('AE', '阿联酋', 'UAE', 'アラブ首長国連邦', ['阿联酋', '迪拜', 'ドバイ'], ['Dubai', 'Emirates'], ['UAE', 'ARE']),
   R('IL', '以色列', 'Israel', 'イスラエル', ['以色列', 'イスラエル'], ['Israel'], ['ISR']),
   R('ZA', '南非', 'South Africa', '南アフリカ', ['南非', '南アフリカ'], ['South ?Africa', 'Johannesburg'], ['ZAF']),
@@ -89,12 +92,19 @@ export function regionByCode(code: string) {
   return BY_CODE.get(code)
 }
 
+const CN_SUBREGIONS = new Set(['HK', 'TW', 'MO'])
+
 /** 返回地区代码，无法识别时返回 null */
 export function detectRegion(name: string): string | null {
   const f = FLAG_RE.exec(name)
   if (f) {
     let code = flagToCode(f[1])
     if (code === 'UK') code = 'GB'
+    // 部分订阅会给台湾/香港/澳门节点挂 🇨🇳 旗帜（如 “🇨🇳 Taiwan 01”），优先检查港澳台名称
+    if (code === 'CN') {
+      const subs = COMPILED.filter((c) => CN_SUBREGIONS.has(c.region.code))
+      for (const c of subs) if (c.words.test(name) || c.codes.test(name) || c.cjk?.test(name)) return c.region.code
+    }
     if (BY_CODE.has(code)) return code
   }
   // “港”这种单字容易误判，所以先匹配长关键词

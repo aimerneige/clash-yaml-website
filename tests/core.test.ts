@@ -1,14 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import { load } from 'js-yaml'
-import { parseInput } from '../src/core/parse'
+import { parseInput, resolveHostsMap } from '../src/core/parse'
 import { emitProxyLink, parseProxyLink } from '../src/core/uri'
 import { encodeBase64 } from '../src/core/base64'
 import { detectRegion } from '../src/core/region'
-import { processProxies, DEFAULT_EXCLUDE, applyNameTemplate, isInsecure, parseRatio } from '../src/core/process'
+import { processProxies, DEFAULT_EXCLUDE, applyNameTemplate, isInsecure, isPlaceholderProxy, parseRatio } from '../src/core/process'
 import { render } from '../src/core/output'
 import { sanitizeConfig, restoreText } from '../src/core/sanitize'
-import { dumpClashConfig, parseCustomRules, ruleTarget } from '../src/core/clash'
-import { appendRules, cleanDomain, defaultRuleSettings, makeRule, moveLine, normalizeRuleSettings, ruleLines, splitRule } from '../src/core/rules'
+import { dumpClashConfig, extractEntryDns, parseCustomRules, ruleTarget } from '../src/core/clash'
+import { appendRules, cleanDomain, defaultRuleSettings, extractSpecialRules, makeRule, moveLine, normalizeRuleSettings, ruleLines, splitRule } from '../src/core/rules'
 
 const links = [
   'ss://' + encodeBase64('aes-256-gcm:pass@word', true) + '@1.2.3.4:8388#%F0%9F%87%AD%F0%9F%87%B0%20HK%2001',
@@ -62,13 +62,19 @@ describe('region', () => {
     ['新加坡', 'SG'],
     ['Singapore 01', 'SG'],
     ['UK London', 'GB'],
+    ['🇨🇳 Taiwan 01', 'TW'],
+    ['🇨🇳 北京 01', 'CN'],
+    ['🇧🇬 Bulgaria 01', 'BG'],
+    ['🇦🇹 Austria 01', 'AT'],
+    ['🇭🇺 Hungary 01', 'HU'],
+    ['Russia St. Petersburg', 'RU'],
     ['随便', null],
   ])('%s -> %s', (name, code) => expect(detectRegion(name)).toBe(code))
 })
 
 describe('process + render', () => {
   const base = { include: '', exclude: DEFAULT_EXCLUDE, types: [], renames: [], emoji: 'add' as const, dedupe: true, sort: 'region' as const, udp: 'keep' as const, insecure: 'keep' as const, tfo: false, maxRatio: 0 }
-  const labels = { proxy: 'Proxy', auto: 'Auto', fallback: 'Fallback', final: 'Final', ai: 'AI', streaming: 'Streaming', telegram: 'Telegram', google: 'Google', microsoft: 'Microsoft', apple: 'Apple', games: 'Games', ads: 'Ads', direct: 'Direct', others: 'Others' }
+  const labels = { proxy: 'Proxy', auto: 'Auto', fallback: 'Fallback', final: 'Final', ai: 'AI', streaming: 'Streaming', bahamut: 'Bahamut', telegram: 'Telegram', google: 'Google', microsoft: 'Microsoft', apple: 'Apple', games: 'Games', ads: 'Ads', direct: 'Direct', others: 'Others' }
 
   it('filters, dedupes, adds flags and renders clash', () => {
     const r = parseInput([...links, links[0], 'ss://' + encodeBase64('aes-128-gcm:x', true) + '@9.9.9.9:1#剩余流量 10G'].join('\n'))
@@ -192,7 +198,7 @@ describe('ratio', () => {
 })
 
 describe('custom rules', () => {
-  const labels = { proxy: 'Proxy', auto: 'Auto', fallback: 'Fallback', final: 'Final', ai: 'AI', streaming: 'Streaming', telegram: 'Telegram', google: 'Google', microsoft: 'Microsoft', apple: 'Apple', games: 'Games', ads: 'Ads', direct: 'Direct', others: 'Others' }
+  const labels = { proxy: 'Proxy', auto: 'Auto', fallback: 'Fallback', final: 'Final', ai: 'AI', streaming: 'Streaming', bahamut: 'Bahamut', telegram: 'Telegram', google: 'Google', microsoft: 'Microsoft', apple: 'Apple', games: 'Games', ads: 'Ads', direct: 'Direct', others: 'Others' }
   const proxies = [{ name: 'HK', type: 'ss', server: 'a', port: 1, cipher: 'aes-128-gcm', password: 'x' }]
   const opts = { labels, regionGroups: [], mixedPort: 7890, allowLan: false, ipv6: false, dns: true, testUrl: 'x', interval: 300 }
 
@@ -283,5 +289,176 @@ describe('custom rules', () => {
     expect(appendRules('', ['MATCH,P']).text).toBe('MATCH,P')
     expect(splitRule('AND,((DOMAIN,c.com),(NETWORK,UDP)),REJECT')).toMatchObject({ type: 'AND', target: 'REJECT' })
     expect(splitRule('IP-CIDR,1.1.1.1/32,P,no-resolve')).toEqual({ type: 'IP-CIDR', value: '1.1.1.1/32', target: 'P', options: ['no-resolve'] })
+  })
+
+  it('extracts priority overrides and process rules from bloated subscriptions', () => {
+    const bulkScholar = Array.from({ length: 25 }, (_, i) => `DOMAIN-SUFFIX,paper${i}.org,Scholar`)
+    const rawRules = [
+      'DOMAIN-SUFFIX,push.apple.com,Proxies',
+      'DOMAIN-SUFFIX,doh-entry.example.com,🎯Direct',
+      'PROCESS-NAME,Weixin.exe,🎯Direct',
+      'IP-CIDR,87.83.109.0/24,🎯Direct',
+      ...bulkScholar,
+      'PROCESS-NAME,Claude Code,AI',
+      'PROCESS-NAME,com.wbd.stream,HBO',
+      'GEOIP,CN,🎯Direct',
+      'MATCH,✈️Final',
+    ]
+    const policies = ['Proxy', 'AI', 'Streaming', 'Telegram', 'Google', 'Microsoft', 'Apple', 'Games', 'Ads', 'Final']
+    const extracted = extractSpecialRules(rawRules, labels, policies)
+    expect(extracted.map((x) => x.rule)).toEqual([
+      'DOMAIN-SUFFIX,push.apple.com,Proxy',
+      'DOMAIN-SUFFIX,doh-entry.example.com,DIRECT',
+      'IP-CIDR,87.83.109.0/24,DIRECT,no-resolve',
+      'PROCESS-NAME,Weixin.exe,DIRECT',
+      'PROCESS-NAME,Claude Code,AI',
+      'PROCESS-NAME,com.wbd.stream,Streaming',
+    ])
+  })
+})
+
+describe('airport placeholders, hosts & entry DNS', () => {
+  const labels = { proxy: 'Proxy', auto: 'Auto', fallback: 'Fallback', final: 'Final', ai: 'AI', streaming: 'Streaming', bahamut: 'Bahamut', telegram: 'Telegram', google: 'Google', microsoft: 'Microsoft', apple: 'Apple', games: 'Games', ads: 'Ads', direct: 'Direct', others: 'Others' }
+
+  it('drops quota banners and port-1 placeholders before dedupe so real HK 01 survives', () => {
+    const raw = [
+      { name: '122.52 G | 500.00 G', type: 'anytls', server: 'alias-1.example.sbs', port: 8057, password: 'pw' },
+      { name: 'Traffic Reset：7 Days Left', type: 'anytls', server: 'alias-1.example.sbs', port: 8057, password: 'pw' },
+      { name: '🇭🇰 Hong Kong 01', type: 'anytls', server: 'alias-1.example.sbs', port: 8057, password: 'pw' },
+      { name: '🇭🇰 Hong Kong 20 [Premium]', type: 'anytls', server: '192.0.2.1', port: 1, password: 'pw' },
+    ]
+    expect(raw.filter(isPlaceholderProxy).map((p) => p.name)).toEqual(['122.52 G | 500.00 G', '🇭🇰 Hong Kong 20 [Premium]'])
+    const hostsMap = resolveHostsMap({
+      'alias-1.example.sbs': 'real-1.example.sbs',
+      localhost: '127.0.0.1',
+    })
+    const out = processProxies(
+      raw.map((proxy) => ({ proxy, originalName: proxy.name, region: null, hostsMap })),
+      {
+        include: '',
+        exclude: DEFAULT_EXCLUDE,
+        types: [],
+        renames: [],
+        emoji: 'keep',
+        dedupe: true,
+        dropPlaceholders: true,
+        resolveHosts: true,
+        sort: 'none',
+        udp: 'keep',
+        insecure: 'keep',
+        tfo: false,
+        maxRatio: 0,
+      },
+    )
+    expect(out).toHaveLength(1)
+    expect(out[0].proxy).toMatchObject({ name: '🇭🇰 Hong Kong 01', server: 'real-1.example.sbs', port: 8057 })
+  })
+
+  it('preserves custom entry DNS and hosts in clean templates and disables when toggled off', () => {
+    const original = {
+      dns: {
+        listen: '127.0.0.1:7874',
+        'proxy-server-nameserver': ['udp://127.0.0.1:7874'],
+        'default-nameserver': ['119.28.28.28', '223.5.5.5'],
+        nameserver: ['https://doh1.priv-airport.com:44443/secret-path', 'https://dns.alidns.com/dns-query'],
+      },
+      hosts: { 'alias-1.example.sbs': 'real-1.example.sbs' },
+    }
+    const info = extractEntryDns([original])
+    expect(info.upstreams).toEqual(['https://doh1.priv-airport.com:44443/secret-path'])
+    expect(info.upstreamHosts).toEqual(['doh1.priv-airport.com'])
+    expect(info.hosts).toEqual({ 'alias-1.example.sbs': 'real-1.example.sbs' })
+
+    const proxies = [{ name: 'HK 01', type: 'anytls', server: 'real-1.example.sbs', port: 8057, password: 'pw' }]
+    const kept = render(proxies, 'clash', {
+      template: 'basic', labels, regionGroups: [], mixedPort: 7890, allowLan: false, ipv6: false, dns: true, preserveEntryDns: true, testUrl: 'x', interval: 300, original,
+    })
+    const cfgKept: any = load(kept.text)
+    expect(cfgKept.hosts).toEqual({ 'alias-1.example.sbs': 'real-1.example.sbs' })
+    expect(cfgKept.dns['proxy-server-nameserver'][0]).toBe('https://doh1.priv-airport.com:44443/secret-path')
+    expect(cfgKept.dns['fake-ip-filter']).toContain('alias-1.example.sbs')
+    expect(cfgKept.dns['nameserver-policy']['doh1.priv-airport.com']).toContain('119.28.28.28')
+    expect(cfgKept.rules).toContain('DOMAIN,doh1.priv-airport.com,DIRECT')
+
+    const clean = render(proxies, 'clash', {
+      template: 'basic', labels, regionGroups: [], mixedPort: 7890, allowLan: false, ipv6: false, dns: true, preserveEntryDns: false, testUrl: 'x', interval: 300, original,
+    })
+    const cfgClean: any = load(clean.text)
+    expect(cfgClean.hosts).toBeUndefined()
+    expect(cfgClean.dns['proxy-server-nameserver']).not.toContain('https://doh1.priv-airport.com:44443/secret-path')
+  })
+
+  it('masks and restores hosts, fake-ip-filter private domains and private DoH hosts', () => {
+    const cfg = {
+      dns: {
+        nameserver: ['https://priv-doh.example.net:44443/tok123', 'https://dns.alidns.com/dns-query'],
+        'fake-ip-filter': ['5a1de16e-b1e3-4c88-a7e3-19f14cade78a.entry.sbs', '*.lan', 'www.bilibili.com'],
+      },
+      proxies: [{ name: 'HK 01', type: 'anytls', server: '5a1de16e-b1e3-4c88-a7e3-19f14cade78a.entry.sbs', port: 8057, password: 'pw', sni: 'sni.example.net' }],
+      hosts: { '5a1de16e-b1e3-4c88-a7e3-19f14cade78a.entry.sbs': 'ee437f7c-03b6-4da9-b7d6-8854ea6c273e.entry.sbs' },
+      rules: ['DOMAIN-SUFFIX,priv-doh.example.net,DIRECT', 'DOMAIN-SUFFIX,bilibili.com,DIRECT'],
+    }
+    const opts = { credentials: true, servers: true, hostnames: true, ports: false, publicKeys: true, names: 'keep' as const, urls: true, secrets: true, dns: true }
+    const s = sanitizeConfig(cfg, opts, 'zh-CN')
+    const yaml = dumpClashConfig(s.config)
+    expect(yaml).not.toContain('5a1de16e-b1e3')
+    expect(yaml).not.toContain('ee437f7c-03b6')
+    expect(yaml).not.toContain('priv-doh.example.net')
+    expect(yaml).not.toContain('tok123')
+    expect(s.config.dns['fake-ip-filter']).toContain('*.lan')
+    expect(s.config.dns['fake-ip-filter']).toContain('www.bilibili.com')
+    // 节点 server、hosts key、fake-ip-filter 同一域名保持相同占位符
+    const maskedServer = s.config.proxies[0].server
+    expect(Object.keys(s.config.hosts)).toEqual([maskedServer])
+    expect(s.config.dns['fake-ip-filter'][0]).toBe(maskedServer)
+
+    const back = restoreText(yaml, s.entries)
+    const restored: any = load(back.text)
+    expect(restored.hosts).toEqual(cfg.hosts)
+    expect(restored.dns.nameserver[0]).toBe('https://priv-doh.example.net:44443/tok123')
+    expect(restored.dns['fake-ip-filter'][0]).toBe('5a1de16e-b1e3-4c88-a7e3-19f14cade78a.entry.sbs')
+    expect(restored.rules[0]).toBe('DOMAIN-SUFFIX,priv-doh.example.net,DIRECT')
+  })
+
+  it('splits Bahamut to Taiwan-first group and scopes global auto/fallback to core regions', () => {
+    const proxies = [
+      { name: '🇭🇰 HK 01', type: 'anytls', server: 'hk.example.com', port: 443, password: 'pw' },
+      { name: '🇨🇳 Taiwan 01', type: 'anytls', server: 'tw1.example.com', port: 443, password: 'pw' },
+      { name: '🇨🇳 Taiwan 02', type: 'anytls', server: 'tw2.example.com', port: 443, password: 'pw' },
+      { name: '🇧🇷 Brazil 01', type: 'anytls', server: 'br.example.com', port: 443, password: 'pw' },
+      { name: '🇷🇺 Russia 01', type: 'anytls', server: 'ru.example.com', port: 443, password: 'pw' },
+    ]
+    const regionGroups = [
+      { code: 'HK', name: '🇭🇰 香港', proxies: ['🇭🇰 HK 01'] },
+      { code: 'TW', name: '🇹🇼 台湾', proxies: ['🇨🇳 Taiwan 01', '🇨🇳 Taiwan 02'] },
+      { code: 'BR', name: '🇧🇷 巴西', proxies: ['🇧🇷 Brazil 01'] },
+      { code: 'RU', name: '🇷🇺 俄罗斯', proxies: ['🇷🇺 Russia 01'] },
+    ]
+    const out = render(proxies, 'clash', {
+      template: 'full', labels, regionGroups, mixedPort: 7890, allowLan: false, ipv6: false, dns: true, testUrl: 'https://www.gstatic.com/generate_204', interval: 300,
+    })
+    const cfg: any = load(out.text)
+    const byName = Object.fromEntries(cfg['proxy-groups'].map((g: any) => [g.name, g]))
+
+    // 节点选择默认排首位的是主力地区组而非全局 Auto，使全局 Auto 真正保持 lazy
+    expect(byName.Proxy.proxies[0]).toBe('🇭🇰 香港')
+    // 全局 Auto / Fallback 只纳入港台等低延迟主力地区，不包含巴西和俄罗斯
+    expect(byName.Auto.proxies).toEqual(['🇭🇰 HK 01', '🇨🇳 Taiwan 01', '🇨🇳 Taiwan 02'])
+    expect(byName.Fallback.proxies).toEqual(['🇭🇰 HK 01', '🇨🇳 Taiwan 01', '🇨🇳 Taiwan 02'])
+
+    // 巴哈姆特独立规则，策略组首选台湾组并列出全部台湾单节点
+    expect(cfg.rules).toContain('GEOSITE,bahamut,Bahamut')
+    expect(cfg.rules).not.toContain('GEOSITE,bahamut,Streaming')
+    expect(byName.Bahamut.proxies.slice(0, 4)).toEqual(['🇹🇼 台湾', '🇨🇳 Taiwan 01', '🇨🇳 Taiwan 02', 'Streaming'])
+
+    // 关闭全局自动/故障转移组后不再生成 Auto 与 Fallback
+    const noAuto = render(proxies, 'clash', {
+      template: 'full', labels, regionGroups, autoGroups: false, mixedPort: 7890, allowLan: false, ipv6: false, dns: true, testUrl: 'https://www.gstatic.com/generate_204', interval: 300,
+    })
+    const cfgNoAuto: any = load(noAuto.text)
+    const groupNames = cfgNoAuto['proxy-groups'].map((g: any) => g.name)
+    expect(groupNames).not.toContain('Auto')
+    expect(groupNames).not.toContain('Fallback')
+    expect(cfgNoAuto['proxy-groups'].every((g: any) => !g.proxies.includes('Auto') && !g.proxies.includes('Fallback'))).toBe(true)
   })
 })

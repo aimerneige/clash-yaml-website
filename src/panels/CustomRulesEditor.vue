@@ -7,18 +7,19 @@ import MButton from '@/components/MButton.vue'
 import MChip from '@/components/MChip.vue'
 import MIcon from '@/components/MIcon.vue'
 import MIconButton from '@/components/MIconButton.vue'
+import MDialog from '@/components/MDialog.vue'
 import CodeEditor from '@/components/CodeEditor.vue'
 import { t } from '@/i18n'
 import { toast } from '@/composables/snackbar'
 import { useDragSort } from '@/composables/dragSort'
 import {
-  RULE_KINDS, appendRules, makeRule, moveLine, removeLine, replaceLine, ruleLines, splitRule, splitValues,
-  type BuildError, type RuleKind,
+  RULE_KINDS, appendRules, extractSpecialRules, makeRule, moveLine, removeLine, replaceLine, ruleLines, splitRule, splitValues,
+  type BuildError, type GroupLabels, type RuleKind,
 } from '@/core'
 import {
   mdiWeb, mdiIpNetworkOutline, mdiApplicationOutline, mdiCancel, mdiAirplane, mdiPlus, mdiContentSaveOutline, mdiClose,
   mdiDeleteOutline, mdiPencilOutline, mdiChevronUp, mdiChevronDown, mdiDragVertical, mdiArrowRight, mdiAlertCircleOutline,
-  mdiGestureTapButton, mdiTextBoxOutline,
+  mdiGestureTapButton, mdiTextBoxOutline, mdiFileImportOutline, mdiCheck,
 } from '@mdi/js'
 
 const text = defineModel<string>({ required: true })
@@ -27,6 +28,9 @@ const props = defineProps<{
   /** 当前配置中存在的策略组名称；为空时（例如还没有输入）退回到 proxyLabel */
   policies?: string[]
   proxyLabel: string
+  /** 原配置中的内联规则列表，用于一键提取特殊规则 */
+  sourceRules?: unknown[]
+  labels?: GroupLabels
 }>()
 
 const BUILTIN = ['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'COMPATIBLE', 'GLOBAL']
@@ -168,12 +172,70 @@ function cancelEdit() {
   value.value = ''
   error.value = ''
 }
+
+/* ---------------- 从原订阅提取特殊规则 ---------------- */
+const importOpen = ref(false)
+const importFilter = ref<'all' | 'top' | 'process'>('all')
+const selectedRules = ref<Set<string>>(new Set())
+
+const candidates = computed(() =>
+  props.sourceRules?.length && props.labels ? extractSpecialRules(props.sourceRules, props.labels, props.policies) : [],
+)
+const topCount = computed(() => candidates.value.filter((c) => c.category === 'top').length)
+const procCount = computed(() => candidates.value.filter((c) => c.category === 'process').length)
+const existingSet = computed(() => new Set(ruleLines(text.value).map((l) => l.rule).filter((r): r is string => !!r)))
+const shownCandidates = computed(() =>
+  candidates.value.filter((c) => importFilter.value === 'all' || c.category === importFilter.value),
+)
+const selectedCount = computed(() =>
+  candidates.value.filter((c) => selectedRules.value.has(c.rule) && !existingSet.value.has(c.rule)).length,
+)
+
+function openImport() {
+  selectedRules.value = new Set(candidates.value.filter((c) => !existingSet.value.has(c.rule)).map((c) => c.rule))
+  importFilter.value = 'all'
+  importOpen.value = true
+}
+
+function toggleCandidate(rule: string) {
+  if (existingSet.value.has(rule)) return
+  const next = new Set(selectedRules.value)
+  next.has(rule) ? next.delete(rule) : next.add(rule)
+  selectedRules.value = next
+}
+
+function selectShown() {
+  const next = new Set(selectedRules.value)
+  for (const c of shownCandidates.value) if (!existingSet.value.has(c.rule)) next.add(c.rule)
+  selectedRules.value = next
+}
+
+function clearSelection() {
+  const next = new Set(selectedRules.value)
+  for (const c of shownCandidates.value) next.delete(c.rule)
+  selectedRules.value = next
+}
+
+function confirmImport() {
+  const list = candidates.value.filter((c) => selectedRules.value.has(c.rule) && !existingSet.value.has(c.rule)).map((c) => c.rule)
+  if (!list.length) {
+    importOpen.value = false
+    return
+  }
+  const r = appendRules(text.value, list)
+  text.value = r.text
+  importOpen.value = false
+  toast(r.added ? t('rules.added', { n: r.added }) : t('rules.duplicate'))
+}
 </script>
 
 <template>
   <div class="cre">
     <div class="top">
       <MSegmented v-model="mode" :options="modes" :label="t('rules.editorMode')" dense />
+      <MButton v-if="candidates.length" variant="tonal" size="sm" :icon="mdiFileImportOutline" @click="openImport">
+        {{ t('rules.extractBtn', { n: candidates.length }) }}
+      </MButton>
     </div>
 
     <template v-if="mode === 'visual'">
@@ -252,12 +314,107 @@ function cancelEdit() {
       <div class="body-small muted">{{ t('options.customRulesHint') }}</div>
       <CodeEditor v-model="text" :label="t('options.customRules')" min-height="160px" :placeholder="'DOMAIN-SUFFIX,example.com,DIRECT\nIP-CIDR,192.168.50.0/24,DIRECT,no-resolve\nDOMAIN-KEYWORD,openai,' + proxyLabel" />
     </template>
+
+    <MDialog v-model:open="importOpen" :title="t('rules.extractTitle')" wide>
+      <div class="imp-body">
+        <p class="body-small muted imp-desc">{{ t('rules.extractDesc') }}</p>
+        <div class="imp-bar">
+          <div class="chips">
+            <MChip filter :selected="importFilter === 'all'" @click="importFilter = 'all'">
+              {{ t('rules.extractAll', { n: candidates.length }) }}
+            </MChip>
+            <MChip v-if="topCount" filter :selected="importFilter === 'top'" @click="importFilter = 'top'">
+              {{ t('rules.extractTop', { n: topCount }) }}
+            </MChip>
+            <MChip v-if="procCount" filter :selected="importFilter === 'process'" @click="importFilter = 'process'">
+              {{ t('rules.extractProcess', { n: procCount }) }}
+            </MChip>
+          </div>
+          <div class="imp-sel">
+            <MButton variant="text" size="sm" @click="selectShown">{{ t('rules.extractSelectAll') }}</MButton>
+            <MButton variant="text" size="sm" @click="clearSelection">{{ t('rules.extractSelectNone') }}</MButton>
+          </div>
+        </div>
+        <div class="imp-list">
+          <button
+            v-for="c in shownCandidates"
+            :key="c.rule"
+            type="button"
+            class="imp-row"
+            :class="{ checked: selectedRules.has(c.rule) || existingSet.has(c.rule), exists: existingSet.has(c.rule) }"
+            :disabled="existingSet.has(c.rule)"
+            @click="toggleCandidate(c.rule)"
+          >
+            <span class="chk" :class="{ on: selectedRules.has(c.rule) || existingSet.has(c.rule) }">
+              <MIcon v-if="selectedRules.has(c.rule) || existingSet.has(c.rule)" :path="mdiCheck" :size="16" />
+            </span>
+            <span class="imp-main mono body-small">{{ c.rule }}</span>
+            <span v-if="existingSet.has(c.rule)" class="imp-badge label-small">{{ t('rules.extractExists') }}</span>
+            <span v-else-if="c.originalTarget !== c.mappedTarget" class="imp-map label-small">
+              {{ c.originalTarget }} → {{ targetLabel(c.mappedTarget) }}
+            </span>
+          </button>
+        </div>
+      </div>
+      <template #actions>
+        <MButton variant="text" @click="importOpen = false">{{ t('common.cancel') }}</MButton>
+        <MButton :disabled="!selectedCount" @click="confirmImport">{{ t('rules.extractConfirm', { n: selectedCount }) }}</MButton>
+      </template>
+    </MDialog>
   </div>
 </template>
 
 <style scoped>
 .cre { display: flex; flex-direction: column; gap: 16px; }
-.top { display: flex; }
+.top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.imp-body { display: flex; flex-direction: column; gap: 12px; }
+.imp-desc { margin: 0; }
+.imp-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.imp-sel { display: flex; gap: 4px; }
+.imp-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 360px;
+  overflow-y: auto;
+  padding: 4px;
+  border-radius: var(--md-sys-shape-md);
+  background: var(--md-sys-color-surface-container-low);
+  box-shadow: inset 0 0 0 1px var(--md-sys-color-outline-variant);
+}
+.imp-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  border-radius: var(--md-sys-shape-sm);
+  background: transparent;
+  color: var(--md-sys-color-on-surface);
+  text-align: left;
+  cursor: pointer;
+}
+.imp-row:hover:not(:disabled) { background: color-mix(in srgb, var(--md-sys-color-on-surface) 6%, transparent); }
+.imp-row.exists { opacity: 0.55; cursor: default; }
+.chk {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  display: grid;
+  place-items: center;
+  border-radius: 4px;
+  box-shadow: inset 0 0 0 2px var(--md-sys-color-outline);
+}
+.chk.on { background: var(--md-sys-color-primary); color: var(--md-sys-color-on-primary); box-shadow: none; }
+.imp-main { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.imp-map, .imp-badge {
+  flex: none;
+  padding: 1px 8px;
+  border-radius: var(--md-sys-shape-full);
+  background: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+}
 .sub { margin: 0 0 8px 4px; }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .form { display: flex; flex-direction: column; gap: 12px; padding: 16px 12px 12px; border-radius: var(--md-sys-shape-md); background: var(--md-sys-color-surface-container-low); --label-bg: var(--md-sys-color-surface-container-low); transition: box-shadow 150ms linear; }

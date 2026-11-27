@@ -9,9 +9,9 @@ import { toast } from '@/composables/snackbar'
 import { useDragSort } from '@/composables/dragSort'
 import { defaultRuleSettings, normalizeRuleSettings, type RuleCategoryId, type RuleSetting } from '@/core'
 import {
-  mdiAdvertisementsOff, mdiRobotOutline, mdiPlayBoxMultipleOutline, mdiSendOutline, mdiGoogle, mdiGithub, mdiMicrosoftWindows,
-  mdiApple, mdiGamepadVariantOutline, mdiEarth, mdiFlagOutline, mdiPlaylistEdit, mdiDragVertical, mdiChevronUp, mdiChevronDown,
-  mdiRestore, mdiLan, mdiFlagCheckered,
+  mdiAdvertisementsOff, mdiRobotOutline, mdiPlayBoxMultipleOutline, mdiAnimationPlayOutline, mdiSendOutline, mdiGoogle, mdiGithub,
+  mdiMicrosoftWindows, mdiApple, mdiGamepadVariantOutline, mdiEarth, mdiFlagOutline, mdiPlaylistEdit, mdiDragVertical, mdiChevronUp,
+  mdiChevronDown, mdiRestore, mdiLan, mdiFlagCheckered,
 } from '@mdi/js'
 
 const model = defineModel<RuleSetting[]>({ required: true })
@@ -22,6 +22,7 @@ const ICONS: Record<RuleCategoryId, string> = {
   ads: mdiAdvertisementsOff,
   ai: mdiRobotOutline,
   streaming: mdiPlayBoxMultipleOutline,
+  bahamut: mdiAnimationPlayOutline,
   telegram: mdiSendOutline,
   google: mdiGoogle,
   github: mdiGithub,

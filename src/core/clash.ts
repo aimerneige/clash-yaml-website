@@ -1,5 +1,6 @@
 import { dump } from 'js-yaml'
 import type { Proxy } from './types'
+import { detectRegion } from './region'
 import { buildCategoryRules, normalizeRuleSettings, parseRuleLine, type RuleSetting } from './rules'
 
 export type ClashTemplate = 'proxies' | 'basic' | 'full' | 'original'
@@ -11,6 +12,7 @@ export interface GroupLabels {
   final: string
   ai: string
   streaming: string
+  bahamut: string
   telegram: string
   google: string
   microsoft: string
@@ -27,8 +29,10 @@ export type RegionGroupType = 'url-test' | 'load-balance' | 'fallback' | 'select
 export interface ClashOptions {
   template: ClashTemplate
   labels: GroupLabels
-  /** 地区分组（name 为显示名） */
-  regionGroups: { name: string; proxies: string[] }[]
+  /** 地区分组（name 为显示名，code 为 ISO 地区码） */
+  regionGroups: { name: string; proxies: string[]; code?: string }[]
+  /** 是否生成全局「自动选择 / 故障转移」策略组，默认开启 */
+  autoGroups?: boolean
   /** 来源分组（标准化页面按订阅来源分组） */
   extraGroups?: { name: string; proxies: string[] }[]
   mixedPort: number
@@ -48,6 +52,10 @@ export interface ClashOptions {
   customRules?: string[]
   /** 完整分流模板的规则分类顺序与开关（customRules 的位置由其中的 custom 项决定） */
   ruleSettings?: RuleSetting[]
+  /** 保留原订阅的入口解析（hosts 映射与私有节点解析 DNS），默认开启 */
+  preserveEntryDns?: boolean
+  /** 多订阅合并时附加的原始配置列表，用于汇总各来源的 hosts 与入口 DNS */
+  extraOriginals?: Record<string, any>[]
 }
 
 /** 解析自定义规则文本：一行一条，忽略空行和 # 注释，兼容 YAML 列表写法 `- RULE` */
@@ -153,7 +161,119 @@ const FAKE_IP_FILTER = [
   '+.srv.nintendo.net', '+.stun.playstation.net', '+.xboxlive.com', 'xbox.*.microsoft.com', 'stun.*.*', 'stun.*.*.*',
 ]
 
-function generalSection(opts: ClashOptions) {
+const LOOPBACK_RE = /^(0\.0\.0\.[01]|127\.\d+\.\d+\.\d+|::1?|localhost)$/i
+const IPV4_PLAIN_RE = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/
+const IPV6_PLAIN_RE = /^[0-9a-f:]+:[0-9a-f:.]*$/i
+
+// 公共国内/国际 DNS，不需要作为私有入口 DNS 重复保留（其中境外公共 DNS 直连在国内不可达，不能放入 proxy-server-nameserver）
+const PUBLIC_DNS_EXACT = new Set([
+  '223.5.5.5', '223.6.6.6', '119.29.29.29', '119.28.28.28', '114.114.114.114', '114.114.115.115', '180.76.76.76', '1.2.4.8',
+  '1.1.1.1', '1.0.0.1', '8.8.8.8', '8.8.4.4', '9.9.9.9', '149.112.112.112', '208.67.222.222', '208.67.220.220',
+  'dns.alidns.com', 'doh.pub', 'sm2.doh.pub', 'dns.pub', 'dot.pub', 'doh.360.cn', 'dot.360.cn',
+  'dns.google', 'cloudflare-dns.com', 'one.one.one.one', 'dns.quad9.net', 'doh.opendns.com',
+])
+
+const FOREIGN_BLOCKED_DNS_IPS = new Set(['1.1.1.1', '1.0.0.1', '8.8.8.8', '8.8.4.4', '9.9.9.9', '149.112.112.112', '208.67.222.222', '208.67.220.220'])
+
+function parseDnsHost(raw: string): { host: string; path: string } | null {
+  const s = raw.trim()
+  if (!s || s === 'system' || /^(dhcp|rcode):\/\//i.test(s)) return null
+  const m = /^(?:[a-z0-9+.-]+:\/\/)?(\[[0-9a-f:.]+\]|[^/:#?]+)(?::\d+)?(\/[^#?]*)?/i.exec(s)
+  if (!m) return null
+  const host = m[1].replace(/^\[|\]$/g, '').toLowerCase()
+  return host ? { host, path: m[2] ?? '' } : null
+}
+
+function isCustomEntryUpstream(raw: string): { host: string; isDomain: boolean } | null {
+  const parsed = parseDnsHost(raw)
+  if (!parsed || LOOPBACK_RE.test(parsed.host)) return null
+  const isIp = IPV4_PLAIN_RE.test(parsed.host) || IPV6_PLAIN_RE.test(parsed.host)
+  if (PUBLIC_DNS_EXACT.has(parsed.host)) {
+    // 公共 DoH 若带私有路径（自定义账户 ID），仍视为自定义上游
+    if (isIp || !parsed.path || /^\/(dns-query|resolve)?\/?$/.test(parsed.path)) return null
+  }
+  return { host: parsed.host, isDomain: !isIp }
+}
+
+export interface EntryDnsInfo {
+  hosts: Record<string, string | string[]>
+  hostDomains: string[]
+  upstreams: string[]
+  defaultNs: string[]
+  upstreamHosts: string[]
+}
+
+/** 从原订阅提取入口域名映射（hosts）与私有节点解析 DNS（如奶昔的自定义 DoH） */
+export function extractEntryDns(configs: (Record<string, any> | undefined)[]): EntryDnsInfo {
+  const hosts: Record<string, string | string[]> = {}
+  const hostDomains = new Set<string>()
+  const upstreams = new Set<string>()
+  const defaultNs = new Set<string>()
+  const upstreamHosts = new Set<string>()
+
+  const addDomain = (d: string) => {
+    const t = d.trim()
+    const clean = t.replace(/^\[|\]$/g, '')
+    if (t && !LOOPBACK_RE.test(clean) && !IPV4_PLAIN_RE.test(clean) && !IPV6_PLAIN_RE.test(clean)) hostDomains.add(t)
+  }
+
+  for (const cfg of configs) {
+    if (!cfg || typeof cfg !== 'object') continue
+    if (cfg.hosts && typeof cfg.hosts === 'object' && !Array.isArray(cfg.hosts)) {
+      for (const [k, v] of Object.entries(cfg.hosts as Record<string, unknown>)) {
+        if (!k.trim() || LOOPBACK_RE.test(k.trim())) continue
+        if (typeof v === 'string' && v.trim() && !LOOPBACK_RE.test(v.trim())) {
+          hosts[k] = v.trim()
+          addDomain(k)
+          addDomain(v)
+        } else if (Array.isArray(v)) {
+          const arr = v.filter((x): x is string => typeof x === 'string' && !!x.trim() && !LOOPBACK_RE.test(x.trim())).map((x) => x.trim())
+          if (arr.length) {
+            hosts[k] = arr
+            addDomain(k)
+            arr.forEach(addDomain)
+          }
+        }
+      }
+    }
+    const dns = cfg.dns
+    if (dns && typeof dns === 'object') {
+      const psn = Array.isArray(dns['proxy-server-nameserver']) ? dns['proxy-server-nameserver'] : []
+      const ns = Array.isArray(dns.nameserver) ? dns.nameserver : []
+      const nonLoopPsn = psn.filter((x: unknown) => typeof x === 'string' && !LOOPBACK_RE.test(parseDnsHost(x)?.host ?? 'localhost'))
+      const candidates: unknown[] = nonLoopPsn.length ? nonLoopPsn : ns
+      for (const raw of candidates) {
+        if (typeof raw !== 'string') continue
+        const info = isCustomEntryUpstream(raw)
+        if (!info) continue
+        upstreams.add(raw.trim())
+        if (info.isDomain) upstreamHosts.add(info.host)
+      }
+      if (Array.isArray(dns['default-nameserver'])) {
+        for (const d of dns['default-nameserver']) {
+          const p = typeof d === 'string' ? parseDnsHost(d) : null
+          if (p && IPV4_PLAIN_RE.test(p.host) && !LOOPBACK_RE.test(p.host) && !FOREIGN_BLOCKED_DNS_IPS.has(p.host)) {
+            defaultNs.add(p.host)
+          }
+        }
+      }
+    }
+  }
+  return {
+    hosts,
+    hostDomains: [...hostDomains],
+    upstreams: [...upstreams],
+    defaultNs: [...defaultNs],
+    upstreamHosts: [...upstreamHosts],
+  }
+}
+
+export function hasCustomEntryDns(configs: (Record<string, any> | undefined)[]): boolean {
+  const info = extractEntryDns(configs)
+  return Object.keys(info.hosts).length > 0 || info.upstreams.length > 0
+}
+
+function generalSection(opts: ClashOptions, entry?: EntryDnsInfo) {
   const base: Record<string, any> = {
     'mixed-port': opts.mixedPort,
     'allow-lan': opts.allowLan,
@@ -185,22 +305,30 @@ function generalSection(opts: ClashOptions) {
         TLS: { ports: [443, 8443] },
         QUIC: { ports: [443, 8443] },
       },
-      'skip-domain': ['Mijia Cloud', '+.push.apple.com'],
+      'skip-domain': ['Mijia Cloud', 'dlg.io.mi.com', '+.push.apple.com'],
     }
   }
   if (opts.dns) {
+    const hasHosts = !!entry && Object.keys(entry.hosts).length > 0
+    const hasUpstreams = !!entry && entry.upstreams.length > 0
+    const defaultNs = hasUpstreams ? [...new Set([...entry!.defaultNs, '223.5.5.5', '119.29.29.29'])] : ['223.5.5.5', '119.29.29.29']
+    const policy: Record<string, string[]> = { 'geosite:cn,private': CN_DNS }
+    if (hasUpstreams) {
+      for (const h of entry!.upstreamHosts) policy[h] = defaultNs
+    }
     base.dns = {
       enable: true,
       listen: opts.allowLan ? '0.0.0.0:1053' : '127.0.0.1:1053',
       ipv6: opts.ipv6,
+      ...(hasHosts ? { 'use-hosts': true } : {}),
       'respect-rules': true,
       'enhanced-mode': 'fake-ip',
       'fake-ip-range': '198.18.0.1/16',
-      'fake-ip-filter': FAKE_IP_FILTER,
-      'default-nameserver': ['223.5.5.5', '119.29.29.29'],
+      'fake-ip-filter': hasHosts ? [...new Set([...entry!.hostDomains, ...FAKE_IP_FILTER])] : FAKE_IP_FILTER,
+      'default-nameserver': defaultNs,
       nameserver: INTL_DNS,
-      'proxy-server-nameserver': CN_DNS,
-      'nameserver-policy': { 'geosite:cn,private': CN_DNS },
+      'proxy-server-nameserver': hasUpstreams ? [...new Set([...entry!.upstreams, ...CN_DNS])] : CN_DNS,
+      'nameserver-policy': policy,
     }
   }
   return base
@@ -215,36 +343,69 @@ function regionGroup(g: { name: string; proxies: string[] }, opts: ClashOptions)
   return { name: g.name, type, proxies: g.proxies, ...health, tolerance: 50 }
 }
 
+// 全局自动选择/故障转移仅纳入主力低延迟地区，避免把南美/东欧/中东等高延迟节点拉入并发测速；无匹配节点时自动回退全量
+const CORE_AUTO_REGIONS = new Set(['HK', 'TW', 'MO', 'JP', 'SG', 'KR', 'US'])
+
 export function buildClashConfig(proxies: Proxy[], opts: ClashOptions): Record<string, any> {
   if (opts.template === 'proxies') return { proxies }
   if (opts.template === 'original' && opts.original) return patchOriginal(proxies, opts)
 
+  const entry = opts.preserveEntryDns !== false ? extractEntryDns([opts.original, ...(opts.extraOriginals ?? [])]) : undefined
   const L = opts.labels
   const names = proxies.map((p) => p.name)
   const all = names.length ? names : ['DIRECT']
   const test = { url: opts.testUrl, interval: opts.interval, tolerance: 50, lazy: true }
   const regions = opts.regionGroups.filter((g) => g.proxies.length)
   const extra = (opts.extraGroups ?? []).filter((g) => g.proxies.length)
+  const useAuto = opts.autoGroups !== false
+  const coreNames = proxies.filter((p) => {
+    const code = detectRegion(p.name)
+    return code ? CORE_AUTO_REGIONS.has(code) : false
+  }).map((p) => p.name)
+  const autoPool = coreNames.length ? coreNames : all
+  const autoPair = useAuto ? [L.auto, L.fallback] : []
 
-  const groups: any[] = [
-    { name: L.proxy, type: 'select', proxies: [L.auto, L.fallback, ...extra.map((g) => g.name), ...regions.map((g) => g.name), ...names, 'DIRECT'] },
-    { name: L.auto, type: 'url-test', proxies: all, ...test },
-    { name: L.fallback, type: 'fallback', proxies: all, url: opts.testUrl, interval: opts.interval, lazy: true },
-  ]
+  // 开启地区分组时默认首选首个主力地区组（而非全局自动选择），使全局自动选择保持 lazy 按需休眠
+  const proxyCandidates = regions.length
+    ? [...regions.map((g) => g.name), ...autoPair, ...extra.map((g) => g.name), ...names, 'DIRECT']
+    : [...autoPair, ...extra.map((g) => g.name), ...names, 'DIRECT']
 
-  const head = ['GEOSITE,private,DIRECT', 'GEOIP,private,DIRECT,no-resolve']
+  const groups: any[] = [{ name: L.proxy, type: 'select', proxies: proxyCandidates }]
+  if (useAuto) {
+    groups.push(
+      { name: L.auto, type: 'url-test', proxies: autoPool, ...test },
+      { name: L.fallback, type: 'fallback', proxies: autoPool, url: opts.testUrl, interval: opts.interval, lazy: true },
+    )
+  }
+
+  const dohDirect = opts.dns && entry?.upstreamHosts.length ? entry.upstreamHosts.map((h) => `DOMAIN,${h},DIRECT`) : []
+  const head = ['GEOSITE,private,DIRECT', 'GEOIP,private,DIRECT,no-resolve', ...dohDirect]
   let rules: string[]
   if (opts.template === 'basic') {
     rules = [...head, ...(opts.customRules ?? []), 'GEOSITE,cn,DIRECT', 'GEOIP,CN,DIRECT,no-resolve', `MATCH,${L.proxy}`]
   } else {
     const R = regions.map((g) => g.name)
-    const pick = [L.proxy, L.auto, ...R, 'DIRECT']
+    const autoOpt = useAuto ? [L.auto] : []
+    const pick = [L.proxy, ...R, ...autoOpt, 'DIRECT']
     const settings = normalizeRuleSettings(opts.ruleSettings)
     const built = buildCategoryRules(settings, L, opts.customRules ?? [])
+    const twGroup = regions.find((g) => (g.code ?? detectRegion(g.name)) === 'TW')
+    const twNodes = twGroup ? twGroup.proxies : proxies.filter((p) => detectRegion(p.name) === 'TW').map((p) => p.name)
+    const bahamutPick = [
+      ...new Set([
+        ...(twGroup ? [twGroup.name] : []),
+        ...twNodes,
+        ...(built.groups.has('streaming') ? [L.streaming] : []),
+        L.proxy,
+        ...autoOpt,
+        'DIRECT',
+      ]),
+    ]
     const defs: Partial<Record<keyof GroupLabels, any>> = {
       ads: { name: L.ads, type: 'select', proxies: ['REJECT', 'REJECT-DROP', 'DIRECT'] },
-      ai: { name: L.ai, type: 'select', proxies: [L.proxy, ...R, L.auto] },
+      ai: { name: L.ai, type: 'select', proxies: [L.proxy, ...R, ...autoOpt] },
       streaming: { name: L.streaming, type: 'select', proxies: pick },
+      bahamut: { name: L.bahamut, type: 'select', proxies: bahamutPick },
       telegram: { name: L.telegram, type: 'select', proxies: pick },
       google: { name: L.google, type: 'select', proxies: pick },
       microsoft: { name: L.microsoft, type: 'select', proxies: ['DIRECT', L.proxy, ...R] },
@@ -265,5 +426,6 @@ export function buildClashConfig(proxies: Proxy[], opts: ClashOptions): Record<s
   for (const g of extra) groups.push({ name: g.name, type: 'select', proxies: g.proxies })
   for (const g of regions) groups.push(regionGroup(g, opts))
 
-  return { ...generalSection(opts), proxies, 'proxy-groups': groups, rules }
+  const hasHosts = opts.dns && !!entry && Object.keys(entry.hosts).length > 0
+  return { ...generalSection(opts, entry), proxies, 'proxy-groups': groups, rules, ...(hasHosts ? { hosts: entry!.hosts } : {}) }
 }

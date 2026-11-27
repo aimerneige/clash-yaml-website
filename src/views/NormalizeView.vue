@@ -14,8 +14,8 @@ import MSwitch from '@/components/MSwitch.vue'
 import MExpansion from '@/components/MExpansion.vue'
 import { t, locale } from '@/i18n'
 import {
-  REGIONS, applyNameTemplate, detectRegion, flagOf, isValidRegex, parseInput, processProxies, regionName, render, uniqueNames,
-  DEFAULT_EXCLUDE, isInsecure, type InsecurePolicy, type ProcessedProxy,
+  REGIONS, applyNameTemplate, detectRegion, flagOf, hasCustomEntryDns, isInsecure, isPlaceholderProxy, isValidRegex, parseInput,
+  processProxies, regionName, render, resolveHostsMap, uniqueNames, DEFAULT_EXCLUDE, type InsecurePolicy, type ProcessedProxy,
 } from '@/core'
 import { usePersisted } from '@/composables/persist'
 import { DEFAULT_OUTPUT, renderOptions, type OutputSettings } from '@/composables/output'
@@ -39,6 +39,8 @@ const opts = usePersisted('normalize.options', {
   template: '{flag} {region} {index}',
   exclude: DEFAULT_EXCLUDE,
   dedupe: true,
+  dropPlaceholders: true,
+  resolveHosts: true,
   excludedRegions: [] as string[],
   groupBySource: false,
   types: [] as string[],
@@ -49,11 +51,23 @@ const out = usePersisted<OutputSettings>('normalize.output', { ...DEFAULT_OUTPUT
 
 const displayName = (s: Source, i: number) => s.name.trim() || t('normalize.sourceDefault', { n: i + 1 })
 
-const parsed = computed(() => sources.value.map((s, i) => ({ src: s, name: displayName(s, i), result: parseInput(s.text) })))
+const parsed = computed(() =>
+  sources.value.map((s, i) => {
+    const res = parseInput(s.text)
+    return { src: s, name: displayName(s, i), result: res, hostsMap: resolveHostsMap(res.config?.hosts) }
+  }),
+)
 
 const pool = computed<ProcessedProxy[]>(() =>
-  parsed.value.flatMap((p) => p.result.proxies.map((proxy) => ({ proxy, originalName: proxy.name, region: detectRegion(proxy.name), source: p.name }))),
+  parsed.value.flatMap((p) =>
+    p.result.proxies.map((proxy) => ({ proxy, originalName: proxy.name, region: detectRegion(proxy.name), source: p.name, hostsMap: p.hostsMap })),
+  ),
 )
+
+const placeholderCount = computed(() => pool.value.filter((x) => isPlaceholderProxy(x.proxy)).length)
+const extraOriginals = computed(() => parsed.value.map((p) => p.result.config).filter((c): c is Record<string, any> => !!c))
+const hasEntryDns = computed(() => hasCustomEntryDns(extraOriginals.value))
+const sourceRules = computed(() => extraOriginals.value.flatMap((c) => (Array.isArray(c.rules) ? c.rules : [])))
 
 const order = new Map(REGIONS.map((r, i) => [r.code, i]))
 
@@ -65,6 +79,8 @@ const afterFilter = computed(() =>
     renames: [],
     emoji: 'keep',
     dedupe: opts.value.dedupe,
+    dropPlaceholders: opts.value.dropPlaceholders !== false,
+    resolveHosts: opts.value.resolveHosts !== false,
     sort: 'none',
     udp: 'keep',
     insecure: opts.value.insecure,
@@ -100,7 +116,7 @@ const result = computed(() => {
         .map((p) => ({ name: `📦 ${p.name}`, proxies: list.filter((x) => x.source === p.name).map((x) => x.proxy.name) }))
         .filter((g) => g.proxies.length)
     : []
-  return render(list.map((x) => x.proxy), out.value.format, renderOptions(list, out.value, { extraGroups }))
+  return render(list.map((x) => x.proxy), out.value.format, renderOptions(list, out.value, { extraGroups, extraOriginals: extraOriginals.value }))
 })
 
 const filename = computed(() => {
@@ -288,7 +304,13 @@ const regionLabel = (code: string) => (code === 'ZZ' ? `🌐 ${t('nodes.unknownR
                 </div>
               </div>
               <MTextField v-model="opts.maxRatio" type="number" :min="0" :label="t('options.maxRatio')" :supporting="t('options.maxRatioHint')" />
+              <MSwitch
+                v-model="opts.dropPlaceholders"
+                :label="placeholderCount ? `${t('options.dropPlaceholders')} ${t('options.dropPlaceholdersCount', { n: placeholderCount })}` : t('options.dropPlaceholders')"
+                :description="t('options.dropPlaceholdersDesc')"
+              />
               <MSwitch v-model="opts.dedupe" :label="t('options.dedupe')" :description="t('options.dedupeDesc')" />
+              <MSwitch v-model="opts.resolveHosts" :label="t('options.resolveHosts')" :description="t('options.resolveHostsDesc')" />
             </MExpansion>
 
             <MExpansion
@@ -300,7 +322,7 @@ const regionLabel = (code: string) => (code === 'ZZ' ? `🌐 ${t('nodes.unknownR
               <InsecureOption v-model="opts.insecure" :names="insecureNames" />
             </MExpansion>
 
-            <OutputOptions v-model="out" :policies="result.policies" />
+            <OutputOptions v-model="out" :policies="result.policies" :source-rules="sourceRules" :has-entry-dns="hasEntryDns" />
           </div>
         </section>
       </div>

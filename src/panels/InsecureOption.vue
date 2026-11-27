@@ -38,8 +38,9 @@ const preview = computed(() => props.names.slice(0, 5).join(/^(zh|ja)/.test(loca
 </template>
 
 <style scoped>
-.insecure { display: flex; flex-direction: column; gap: 12px; }
+.insecure { min-width: 0; display: flex; flex-direction: column; gap: 12px; }
 .banner {
+  min-width: 0;
   display: flex;
   gap: 12px;
   padding: 12px 16px;
@@ -49,7 +50,7 @@ const preview = computed(() => props.names.slice(0, 5).join(/^(zh|ja)/.test(loca
 .banner :deep(svg) { flex: none; margin-top: 1px; }
 .banner.warn { background: var(--md-sys-color-error-container); color: var(--md-sys-color-on-error-container); }
 .banner.ok { background: var(--md-sys-color-surface-container-highest); color: var(--md-sys-color-on-surface-variant); }
-.text { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .detail { opacity: 0.9; }
 .names { opacity: 0.75; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 </style>

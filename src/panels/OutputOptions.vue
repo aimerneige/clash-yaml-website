@@ -7,13 +7,13 @@ import MTextField from '@/components/MTextField.vue'
 import MExpansion from '@/components/MExpansion.vue'
 import CustomRulesEditor from './CustomRulesEditor.vue'
 import RulePriority from './RulePriority.vue'
-import { t } from '@/i18n'
+import { messages, t } from '@/i18n'
 import type { OutputSettings } from '@/composables/output'
 import { normalizeRuleSettings, parseCustomRules, type ClashTemplate, type OutputFormat, type RegionGroupType } from '@/core'
 import { mdiCogOutline, mdiFileTreeOutline, mdiFormatListBulleted, mdiLinkVariant, mdiCodeBraces, mdiLayersOutline, mdiPackageVariantClosed, mdiRoutes, mdiContentSaveOutline, mdiPlaylistEdit, mdiSortVariant } from '@mdi/js'
 
 const s = defineModel<OutputSettings>({ required: true })
-const props = defineProps<{ allowOriginal?: boolean; policies?: string[] }>()
+const props = defineProps<{ allowOriginal?: boolean; policies?: string[]; sourceRules?: unknown[]; hasEntryDns?: boolean }>()
 
 const formats = computed<{ value: OutputFormat; label: string; icon: string }[]>(() => [
   { value: 'clash', label: t('format.clash'), icon: mdiFileTreeOutline },
@@ -82,13 +82,28 @@ const templateModel = computed({
       />
     </Transition>
     <Transition name="slide">
+      <MSwitch
+        v-if="showGeneral && s.format === 'clash'"
+        v-model="s.autoGroups"
+        :label="t('options.autoGroups')"
+        :description="t('options.autoGroupsDesc')"
+      />
+    </Transition>
+    <Transition name="slide">
       <MExpansion v-if="showPriority" :title="t('rules.priority')" :icon="mdiSortVariant" :summary="enabledCount">
         <RulePriority v-model="s.ruleSettings" :final-label="t('groups.final')" :custom-count="ruleCount" />
       </MExpansion>
     </Transition>
     <Transition name="slide">
       <MExpansion v-if="showRules" :title="t('options.customRules')" :icon="mdiPlaylistEdit" :summary="ruleCount ? String(ruleCount) : ''">
-        <CustomRulesEditor v-model="s.customRules" v-model:mode="s.rulesEditor" :policies="policies" :proxy-label="t('groups.proxy')" />
+        <CustomRulesEditor
+          v-model="s.customRules"
+          v-model:mode="s.rulesEditor"
+          :policies="policies"
+          :proxy-label="t('groups.proxy')"
+          :source-rules="templateModel !== 'original' ? sourceRules : undefined"
+          :labels="messages.groups"
+        />
       </MExpansion>
     </Transition>
     <Transition name="slide">
@@ -103,6 +118,12 @@ const templateModel = computed({
           <MSwitch v-model="s.ipv6" :label="t('options.ipv6')" />
           <MSwitch v-model="s.sniffer" :label="t('options.sniffer')" :description="t('options.snifferDesc')" />
           <MSwitch v-model="s.dns" :label="t('options.dns')" :description="t('options.dnsDesc')" />
+          <MSwitch
+            v-if="s.dns"
+            v-model="s.preserveEntryDns"
+            :label="t('options.entryDns')"
+            :description="hasEntryDns ? `${t('options.entryDnsDetected')} · ${t('options.entryDnsDesc')}` : t('options.entryDnsDesc')"
+          />
         </div>
       </MExpansion>
     </Transition>

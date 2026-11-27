@@ -165,7 +165,7 @@ a { color: var(--md-sys-color-primary); }
 }
 .muted { color: var(--md-sys-color-on-surface-variant); }
 
-.stack { display: flex; flex-direction: column; gap: 16px; }
+.stack { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .spacer { flex: 1; }
 

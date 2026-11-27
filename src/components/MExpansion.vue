@@ -33,7 +33,7 @@ const id = useId()
 </template>
 
 <style scoped>
-.m-exp { border-radius: var(--md-sys-shape-lg); background: var(--md-sys-color-surface-container); transition: background-color 200ms linear; }
+.m-exp { min-width: 0; border-radius: var(--md-sys-shape-lg); background: var(--md-sys-color-surface-container); transition: background-color 200ms linear; }
 .m-exp.open { background: var(--md-sys-color-surface-container); }
 .head {
   display: flex;
@@ -57,11 +57,11 @@ const id = useId()
 .sum + .chev { margin-left: 0; }
 .open .chev { transform: rotate(180deg); }
 /* grid 0fr -> 1fr 实现高度自适应的展开动画 */
-.body-wrap { display: grid; grid-template-rows: 0fr; transition: grid-template-rows 350ms var(--md-sys-motion-emphasized-decel); }
+.body-wrap { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 0fr; transition: grid-template-rows 350ms var(--md-sys-motion-emphasized-decel); }
 .open .body-wrap { grid-template-rows: 1fr; }
-.body-inner { overflow: hidden; min-height: 0; }
+.body-inner { overflow: hidden; min-height: 0; min-width: 0; }
 .open .body-inner { overflow: visible; animation: exp-overflow 350ms; }
 @keyframes exp-overflow { from, to { overflow: hidden; } }
-.body { padding: 4px 16px 16px; display: flex; flex-direction: column; gap: 16px; opacity: 0; transition: opacity 200ms linear; --label-bg: var(--md-sys-color-surface-container); }
+.body { min-width: 0; padding: 4px 16px 16px; display: flex; flex-direction: column; gap: 16px; opacity: 0; transition: opacity 200ms linear; --label-bg: var(--md-sys-color-surface-container); }
 .open .body { opacity: 1; transition-delay: 80ms; }
 </style>

@@ -4,6 +4,32 @@ import { tryDecodeBase64 } from './base64'
 import { isProxyLink, parseLinks } from './uri'
 import { parseSingBox } from './singbox'
 
+const LOOPBACK_HOST_RE = /^(0\.0\.0\.[01]|127\.\d+\.\d+\.\d+|::1?|localhost)$/i
+
+/** 提取 Clash hosts 中的精确域名映射（忽略本地回环与广告屏蔽 0.0.0.0，支持多跳别名链） */
+export function resolveHostsMap(hosts: unknown): Map<string, string> {
+  const raw = new Map<string, string>()
+  if (!hosts || typeof hosts !== 'object' || Array.isArray(hosts)) return raw
+  for (const [k, v] of Object.entries(hosts as Record<string, unknown>)) {
+    const key = k.trim().toLowerCase()
+    if (!key || key.startsWith('*') || key.startsWith('+') || LOOPBACK_HOST_RE.test(key)) continue
+    const target = Array.isArray(v) ? v.find((x) => typeof x === 'string' && x.trim()) : typeof v === 'string' ? v : ''
+    const clean = String(target ?? '').trim()
+    if (clean && !LOOPBACK_HOST_RE.test(clean)) raw.set(key, clean)
+  }
+  const out = new Map<string, string>()
+  for (const [k, v] of raw) {
+    let cur = v
+    for (let depth = 0; depth < 5; depth++) {
+      const next = raw.get(cur.toLowerCase())
+      if (!next || next.toLowerCase() === k) break
+      cur = next
+    }
+    out.set(k, cur)
+  }
+  return out
+}
+
 function isProxyObject(o: any): o is Proxy {
   return o && typeof o === 'object' && typeof o.type === 'string' && 'server' in o
 }
