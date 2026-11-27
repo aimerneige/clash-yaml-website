@@ -1,6 +1,7 @@
 import { messages, locale } from '@/i18n'
 import type { ClashTemplate, OutputFormat, ProcessedProxy, RegionGroupType, RenderOptions } from '@/core'
-import { REGIONS, defaultRuleSettings, flagOf, groupByRegion, regionName, type RuleSetting } from '@/core'
+import { REGIONS, defaultRuleSettings, flagOf, groupByRegion, mergeRuleSets, regionName, type RuleSetting } from '@/core'
+import { BUILTIN_LABEL_MAP, ruleSets } from './ruleStore'
 
 export interface OutputSettings {
   format: OutputFormat
@@ -63,14 +64,26 @@ export function renderOptions(
   s: OutputSettings,
   extra: Partial<RenderOptions> = {},
 ): RenderOptions {
+  const labels = { ...messages.value.groups }
+  const origGroups = Array.isArray(extra.original?.['proxy-groups'])
+    ? extra.original!['proxy-groups'].map((g: any) => g?.name).filter((n: unknown): n is string => typeof n === 'string')
+    : undefined
+  const customRulesText = mergeRuleSets(ruleSets.value, s.customRules, {
+    template: s.template,
+    labels,
+    builtinLabelMap: BUILTIN_LABEL_MAP,
+    ruleSettings: s.ruleSettings,
+    autoGroups: s.autoGroups !== false,
+    originalPolicies: origGroups,
+  })
   return {
     template: s.template,
-    labels: { ...messages.value.groups },
+    labels,
     regionGroups: s.regionGroups ? regionGroupsOf(list) : [],
     regionGroupType: s.regionGroupType,
     autoGroups: s.autoGroups !== false,
     sniffer: s.sniffer,
-    customRulesText: s.customRules,
+    customRulesText,
     ruleSettings: s.ruleSettings,
     mixedPort: Number(s.mixedPort) || 7890,
     allowLan: s.allowLan,

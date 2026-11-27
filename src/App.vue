@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import ConvertView from '@/views/ConvertView.vue'
 import NormalizeView from '@/views/NormalizeView.vue'
+import RulesView from '@/views/RulesView.vue'
 import SanitizeView from '@/views/SanitizeView.vue'
 import MIcon from '@/components/MIcon.vue'
 import MIconButton from '@/components/MIconButton.vue'
@@ -17,14 +18,16 @@ import { SEED_COLORS, isDark, seedColor, setThemeMode, themeMode, type ThemeMode
 import {
   mdiSwapHorizontal, mdiCallMerge, mdiShieldLockOutline, mdiShieldLock, mdiGithub, mdiTranslate, mdiWeatherSunny, mdiWeatherNight,
   mdiThemeLightDark, mdiInformationOutline, mdiCheck, mdiMenuDown, mdiSwapHorizontalBold, mdiCallSplit, mdiLanConnect, mdiWifiOff,
+  mdiBookmarkMultipleOutline, mdiBookmarkMultiple,
 } from '@mdi/js'
 
 const REPO = 'https://github.com/aimerneige/clash-yaml-website'
 
-type Route = 'convert' | 'normalize' | 'sanitize'
+type Route = 'convert' | 'normalize' | 'rules' | 'sanitize'
 const routes: { id: Route; icon: string; activeIcon: string }[] = [
   { id: 'convert', icon: mdiSwapHorizontal, activeIcon: mdiSwapHorizontalBold },
   { id: 'normalize', icon: mdiCallMerge, activeIcon: mdiCallSplit },
+  { id: 'rules', icon: mdiBookmarkMultipleOutline, activeIcon: mdiBookmarkMultiple },
   { id: 'sanitize', icon: mdiShieldLockOutline, activeIcon: mdiShieldLock },
 ]
 
@@ -33,7 +36,7 @@ function fromHash(): Route {
   return routes.some((r) => r.id === h) ? h : 'convert'
 }
 const route = ref<Route>(fromHash())
-const views = { convert: ConvertView, normalize: NormalizeView, sanitize: SanitizeView }
+const views = { convert: ConvertView, normalize: NormalizeView, rules: RulesView, sanitize: SanitizeView }
 
 function go(r: Route) {
   if (route.value === r) return
@@ -41,7 +44,10 @@ function go(r: Route) {
   history.replaceState(null, '', `#/${r}`)
   window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior })
 }
-const onHash = () => (route.value = fromHash())
+const onHash = () => {
+  route.value = fromHash()
+  window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior })
+}
 
 /* 顶栏滚动时提升色调（MD3 on-scroll 状态） */
 const scrolled = ref(false)

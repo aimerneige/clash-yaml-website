@@ -9,7 +9,8 @@ import CustomRulesEditor from './CustomRulesEditor.vue'
 import RulePriority from './RulePriority.vue'
 import { messages, t } from '@/i18n'
 import type { OutputSettings } from '@/composables/output'
-import { normalizeRuleSettings, parseCustomRules, type ClashTemplate, type OutputFormat, type RegionGroupType } from '@/core'
+import { BUILTIN_LABEL_MAP, ruleSets } from '@/composables/ruleStore'
+import { mergeRuleSets, normalizeRuleSettings, parseCustomRules, type ClashTemplate, type OutputFormat, type RegionGroupType } from '@/core'
 import { mdiCogOutline, mdiFileTreeOutline, mdiFormatListBulleted, mdiLinkVariant, mdiCodeBraces, mdiLayersOutline, mdiPackageVariantClosed, mdiRoutes, mdiContentSaveOutline, mdiPlaylistEdit, mdiSortVariant } from '@mdi/js'
 
 const s = defineModel<OutputSettings>({ required: true })
@@ -40,7 +41,16 @@ const regionTypes = computed<{ value: RegionGroupType; label: string }[]>(() => 
   { value: 'select', label: t('options.rgSelect') },
 ])
 
-const ruleCount = computed(() => parseCustomRules(s.value.customRules ?? '').rules.length)
+const ruleCount = computed(() => {
+  const merged = mergeRuleSets(ruleSets.value, s.value.customRules ?? '', {
+    template: s.value.template,
+    labels: messages.value.groups,
+    builtinLabelMap: BUILTIN_LABEL_MAP,
+    ruleSettings: s.value.ruleSettings,
+    autoGroups: s.value.autoGroups !== false,
+  })
+  return parseCustomRules(merged).rules.length
+})
 const enabledCount = computed(() => {
   const list = normalizeRuleSettings(s.value.ruleSettings).filter((x) => x.id !== 'custom')
   return t('rules.enabled', { n: list.filter((x) => x.enabled).length, total: list.length })
@@ -103,6 +113,7 @@ const templateModel = computed({
           :proxy-label="t('groups.proxy')"
           :source-rules="templateModel !== 'original' ? sourceRules : undefined"
           :labels="messages.groups"
+          enable-presets
         />
       </MExpansion>
     </Transition>

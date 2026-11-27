@@ -8,7 +8,7 @@ import { processProxies, DEFAULT_EXCLUDE, applyNameTemplate, isInsecure, isPlace
 import { render } from '../src/core/output'
 import { sanitizeConfig, restoreText } from '../src/core/sanitize'
 import { dumpClashConfig, extractEntryDns, parseCustomRules, ruleTarget } from '../src/core/clash'
-import { appendRules, cleanDomain, defaultRuleSettings, extractSpecialRules, makeRule, moveLine, normalizeRuleSettings, ruleLines, splitRule } from '../src/core/rules'
+import { appendRules, cleanDomain, defaultRuleSettings, extractSpecialRules, makeRule, mergeRuleSets, moveLine, normalizeRuleSettings, parseImportedRuleSets, ruleLines, splitRule } from '../src/core/rules'
 
 const links = [
   'ss://' + encodeBase64('aes-256-gcm:pass@word', true) + '@1.2.3.4:8388#%F0%9F%87%AD%F0%9F%87%B0%20HK%2001',
@@ -460,5 +460,55 @@ describe('airport placeholders, hosts & entry DNS', () => {
     expect(groupNames).not.toContain('Auto')
     expect(groupNames).not.toContain('Fallback')
     expect(cfgNoAuto['proxy-groups'].every((g: any) => !g.proxies.includes('Auto') && !g.proxies.includes('Fallback'))).toBe(true)
+  })
+})
+
+describe('rule library (rule sets)', () => {
+  const labels = { proxy: '🚀 Proxy', auto: '♻️ Auto', fallback: '🛟 Fallback', final: '🐟 Final', ai: '🤖 AI', streaming: '📺 Streaming', bahamut: '📺 Bahamut', telegram: '📲 Telegram', google: '🔍 Google', microsoft: 'Ⓜ️ Microsoft', apple: '🍎 Apple', games: '🎮 Games', ads: '🛑 Ads', direct: '🎯 Direct', others: '🌐 Others' }
+  const builtinLabelMap = new Map<string, keyof typeof labels>([
+    ['🚀 节点选择', 'proxy'],
+    ['🤖 AI 服务', 'ai'],
+    ['🚀 Proxy', 'proxy'],
+    ['🤖 AI', 'ai'],
+  ])
+
+  it('merges enabled rule sets in order, deduplicates, and adapts built-in group labels across locales and templates', () => {
+    const sets = [
+      { id: '1', name: 'Direct', text: 'DOMAIN-SUFFIX,ping0.cc,DIRECT\nPROCESS-NAME,Weixin.exe,DIRECT', enabled: true },
+      { id: '2', name: 'Disabled', text: 'DOMAIN,off.example.com,DIRECT', enabled: false },
+      { id: '3', name: 'AI', text: 'PROCESS-NAME,Claude Code,🤖 AI 服务', enabled: true },
+    ]
+    // full 模板（英文界面）下，中文“🤖 AI 服务”自动对齐为“🤖 AI”
+    const fullMerged = mergeRuleSets(sets, 'DOMAIN-SUFFIX,ping0.cc,DIRECT\nDOMAIN,extra.com,Nope', {
+      template: 'full',
+      labels,
+      builtinLabelMap,
+    })
+    expect(fullMerged.split('\n')).toEqual([
+      'DOMAIN-SUFFIX,ping0.cc,DIRECT',
+      'PROCESS-NAME,Weixin.exe,DIRECT',
+      'PROCESS-NAME,Claude Code,🤖 AI',
+      'DOMAIN,extra.com,Nope',
+    ])
+
+    // basic 模板无独立 AI 分组时，自动回退到主代理组“🚀 Proxy”
+    const basicMerged = mergeRuleSets(sets, '', {
+      template: 'basic',
+      labels,
+      builtinLabelMap,
+    })
+    expect(basicMerged.split('\n')).toContain('PROCESS-NAME,Claude Code,🚀 Proxy')
+  })
+
+  it('imports rule sets from JSON backups, Clash rule-provider payload YAML, and plain text', () => {
+    const fromJson = parseImportedRuleSets(JSON.stringify({ version: 1, sets: [{ name: 'Work', text: 'IP-CIDR,10.8.0.0/16,DIRECT,no-resolve', enabled: false }] }), 'Backup')
+    expect(fromJson).toEqual([{ name: 'Work', text: 'IP-CIDR,10.8.0.0/16,DIRECT,no-resolve', enabled: false }])
+
+    const fromPayload = parseImportedRuleSets('payload:\n  - DOMAIN-SUFFIX,claude.ai,AI\n  - PROCESS-NAME,Claude,AI\n', 'ai-rules')
+    expect(fromPayload).toEqual([{ name: 'ai-rules', text: 'DOMAIN-SUFFIX,claude.ai,AI\nPROCESS-NAME,Claude,AI', enabled: true }])
+
+    const fromText = parseImportedRuleSets('# comment\nDOMAIN-SUFFIX,example.com,DIRECT', 'my-list')
+    expect(fromText).toHaveLength(1)
+    expect(fromText[0].name).toBe('my-list')
   })
 })

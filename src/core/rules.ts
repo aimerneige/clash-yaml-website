@@ -1,6 +1,7 @@
 /* 完整分流模板的规则分类（可排序 / 开关），以及自定义规则的可视化编辑辅助函数 */
 
-import type { GroupLabels } from './clash'
+import { load } from 'js-yaml'
+import type { ClashTemplate, GroupLabels } from './clash'
 
 export type RuleCategoryId =
   | 'custom'
@@ -405,4 +406,135 @@ export function extractSpecialRules(rawRules: unknown[], labels: GroupLabels, kn
   }
 
   return out
+}
+
+/* ---------------- 本地自定义规则库（多规则集） ---------------- */
+
+export interface RuleSet {
+  id: string
+  name: string
+  text: string
+  enabled: boolean
+}
+
+export interface MergeRuleSetsOptions {
+  template: ClashTemplate
+  labels: GroupLabels
+  /** 所有语言包内置分组显示名 -> GroupLabels 键名的反查表，保证切换界面语言或模板后已存规则集仍生效 */
+  builtinLabelMap?: Map<string, keyof GroupLabels>
+  ruleSettings?: RuleSetting[]
+  autoGroups?: boolean
+  /** 保留原配置模式下的原始策略组名称列表 */
+  originalPolicies?: string[]
+}
+
+/** 合并已启用的本地规则集与当前页面临时自定义规则（去重，并自适应当前模板与界面语言的内置策略组名） */
+export function mergeRuleSets(sets: RuleSet[], inlineText: string, opts: MergeRuleSetsOptions): string {
+  if (opts.template === 'proxies') return ''
+  const activeGroups = new Set<keyof GroupLabels>(['proxy'])
+  if (opts.autoGroups !== false) {
+    activeGroups.add('auto')
+    activeGroups.add('fallback')
+  }
+  if (opts.template === 'full') {
+    activeGroups.add('final')
+    const built = buildCategoryRules(normalizeRuleSettings(opts.ruleSettings), opts.labels, [])
+    for (const g of built.groups) activeGroups.add(g)
+  }
+
+  const adaptTarget = (target: string): string => {
+    const key = opts.builtinLabelMap?.get(target)
+    if (!key) {
+      if (opts.template === 'original' && opts.originalPolicies?.length) {
+        return mapRuleTarget(target, opts.labels, opts.originalPolicies)
+      }
+      return target
+    }
+    if (opts.template === 'original') {
+      return mapRuleTarget(opts.labels[key], opts.labels, opts.originalPolicies)
+    }
+    if (key === 'direct') return 'DIRECT'
+    return activeGroups.has(key) ? opts.labels[key] : opts.labels.proxy
+  }
+
+  const out: string[] = []
+  const seen = new Set<string>()
+
+  for (const set of sets) {
+    if (!set.enabled || !set.text.trim()) continue
+    for (const l of ruleLines(set.text)) {
+      if (!l.rule) continue
+      const parsed = splitRule(l.rule)
+      const nextTarget = parsed.target ? adaptTarget(parsed.target) : ''
+      const finalRule = nextTarget && nextTarget !== parsed.target ? rewriteRuleTarget(parsed, l.rule, nextTarget) : l.rule
+      if (!seen.has(finalRule)) {
+        seen.add(finalRule)
+        out.push(finalRule)
+      }
+    }
+  }
+
+  // 页面内手写的临时规则保留原始策略名以便未知策略校验正常提示，同时跳过与已启用规则集完全重复的项
+  for (const raw of (inlineText ?? '').split(/\r?\n/)) {
+    const p = parseRuleLine(raw)
+    if (!p) continue
+    if ('invalid' in p) {
+      out.push(raw.trim())
+      continue
+    }
+    if (!seen.has(p.rule)) {
+      seen.add(p.rule)
+      out.push(p.rule)
+    }
+  }
+
+  return out.join('\n')
+}
+
+/** 支持从导出的 JSON 备份、Clash rule-provider（payload:）、完整 Clash（rules:）或纯文本导入规则集 */
+export function parseImportedRuleSets(content: string, fallbackName: string): Omit<RuleSet, 'id'>[] {
+  const trimmed = content.trim()
+  if (!trimmed) return []
+
+  // 1. JSON 备份格式：{ sets: [...] } 或直接数组
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try {
+      const json = JSON.parse(trimmed)
+      const arr = Array.isArray(json) ? json : Array.isArray(json?.sets) ? json.sets : null
+      if (arr) {
+        const parsed = arr
+          .filter((x: any) => x && typeof x === 'object' && typeof x.text === 'string')
+          .map((x: any, idx: number) => ({
+            name: String(x.name ?? '').trim() || `${fallbackName} ${idx + 1}`,
+            text: x.text.trim(),
+            enabled: x.enabled !== false,
+          }))
+        if (parsed.length) return parsed
+      }
+    } catch {
+      /* 继续尝试按 YAML / 文本解析 */
+    }
+  }
+
+  // 2. Clash YAML（rules 列表或 classical rule-provider 的 payload 列表）
+  try {
+    const doc = load(trimmed) as any
+    if (doc && typeof doc === 'object') {
+      const list: unknown[] | null = Array.isArray(doc.payload) ? doc.payload : Array.isArray(doc.rules) ? doc.rules : null
+      if (list) {
+        const valid = list
+          .filter((x): x is string => typeof x === 'string')
+          .map((x) => parseRuleLine(x))
+          .filter((x): x is { rule: string } => !!x && 'rule' in x)
+          .map((x) => x.rule)
+        if (valid.length) return [{ name: fallbackName, text: valid.join('\n'), enabled: true }]
+      }
+    }
+  } catch {
+    /* 按纯文本解析 */
+  }
+
+  // 3. 纯文本每行一条
+  if (ruleLines(trimmed).some((l) => !!l.rule)) return [{ name: fallbackName, text: trimmed, enabled: true }]
+  return []
 }

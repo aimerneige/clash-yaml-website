@@ -5,6 +5,7 @@ import MSelect from '@/components/MSelect.vue'
 import MTextField from '@/components/MTextField.vue'
 import MButton from '@/components/MButton.vue'
 import MChip from '@/components/MChip.vue'
+import MSwitch from '@/components/MSwitch.vue'
 import MIcon from '@/components/MIcon.vue'
 import MIconButton from '@/components/MIconButton.vue'
 import MDialog from '@/components/MDialog.vue'
@@ -12,6 +13,7 @@ import CodeEditor from '@/components/CodeEditor.vue'
 import { t } from '@/i18n'
 import { toast } from '@/composables/snackbar'
 import { useDragSort } from '@/composables/dragSort'
+import { appendToRuleSet, countRulesInSet, createRuleSet, navigateToRules, ruleSets } from '@/composables/ruleStore'
 import {
   RULE_KINDS, appendRules, extractSpecialRules, makeRule, moveLine, removeLine, replaceLine, ruleLines, splitRule, splitValues,
   type BuildError, type GroupLabels, type RuleKind,
@@ -19,7 +21,7 @@ import {
 import {
   mdiWeb, mdiIpNetworkOutline, mdiApplicationOutline, mdiCancel, mdiAirplane, mdiPlus, mdiContentSaveOutline, mdiClose,
   mdiDeleteOutline, mdiPencilOutline, mdiChevronUp, mdiChevronDown, mdiDragVertical, mdiArrowRight, mdiAlertCircleOutline,
-  mdiGestureTapButton, mdiTextBoxOutline, mdiFileImportOutline, mdiCheck,
+  mdiGestureTapButton, mdiTextBoxOutline, mdiFileImportOutline, mdiCheck, mdiBookmarkMultipleOutline, mdiContentSavePlusOutline,
 } from '@mdi/js'
 
 const text = defineModel<string>({ required: true })
@@ -31,6 +33,8 @@ const props = defineProps<{
   /** 原配置中的内联规则列表，用于一键提取特殊规则 */
   sourceRules?: unknown[]
   labels?: GroupLabels
+  /** 是否展示本地规则集勾选栏与“存入规则库”操作（在转换/标准化页开启，在规则库页自身关闭） */
+  enablePresets?: boolean
 }>()
 
 const BUILTIN = ['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'COMPATIBLE', 'GLOBAL']
@@ -227,15 +231,87 @@ function confirmImport() {
   importOpen.value = false
   toast(r.added ? t('rules.added', { n: r.added }) : t('rules.duplicate'))
 }
+
+/* ---------------- 本地规则库联动：勾选复用 & 一键另存 ---------------- */
+const validInlineRules = computed(() => rows.value.filter((r) => r.rule).map((r) => r.rule!))
+const saveOpen = ref(false)
+const saveMode = ref<'new' | 'append'>('new')
+const saveName = ref('')
+const saveTargetId = ref('')
+const clearAfterSave = ref(true)
+
+const saveModes = computed(() => [
+  { value: 'new' as const, label: t('ruleLib.saveNew') },
+  { value: 'append' as const, label: t('ruleLib.saveAppend') },
+])
+const setOptions = computed(() =>
+  ruleSets.value.map((s) => ({ value: s.id, label: `${s.name || t('ruleLib.unnamed')} (${countRulesInSet(s)})` })),
+)
+
+function openSaveDialog() {
+  if (!validInlineRules.value.length) return
+  saveMode.value = 'new'
+  saveName.value = t('ruleLib.defaultName', { n: ruleSets.value.length + 1 })
+  saveTargetId.value = ruleSets.value[0]?.id ?? ''
+  clearAfterSave.value = true
+  saveOpen.value = true
+}
+
+function confirmSaveToLibrary() {
+  const rulesText = validInlineRules.value.join('\n')
+  if (!rulesText) return
+  if (saveMode.value === 'append' && saveTargetId.value) {
+    const targetSet = ruleSets.value.find((s) => s.id === saveTargetId.value)
+    if (!targetSet) return
+    const added = appendToRuleSet(targetSet.id, rulesText)
+    targetSet.enabled = true
+    if (clearAfterSave.value) text.value = ''
+    saveOpen.value = false
+    toast(added ? t('ruleLib.savedAppend', { name: targetSet.name || t('ruleLib.unnamed'), n: added }) : t('rules.duplicate'))
+    return
+  }
+  const finalName = saveName.value.trim() || t('ruleLib.defaultName', { n: ruleSets.value.length + 1 })
+  createRuleSet(finalName, rulesText, true)
+  if (clearAfterSave.value) text.value = ''
+  saveOpen.value = false
+  toast(t('ruleLib.savedNew', { name: finalName, n: validInlineRules.value.length }))
+}
 </script>
 
 <template>
   <div class="cre">
+    <div v-if="enablePresets" class="preset-box">
+      <div class="preset-head">
+        <span class="label-medium muted preset-lbl">
+          <MIcon :path="mdiBookmarkMultipleOutline" :size="16" />
+          {{ t('ruleLib.presets') }}
+        </span>
+        <MButton variant="text" size="sm" @click="navigateToRules">{{ t('ruleLib.manage') }}</MButton>
+      </div>
+      <div v-if="ruleSets.length" class="chips">
+        <MChip
+          v-for="rs in ruleSets"
+          :key="rs.id"
+          filter
+          :selected="rs.enabled"
+          @click="rs.enabled = !rs.enabled"
+        >
+          {{ rs.name || t('ruleLib.unnamed') }} <span class="p-cnt">{{ countRulesInSet(rs) }}</span>
+        </MChip>
+      </div>
+      <div v-else class="body-small muted">{{ t('ruleLib.presetsEmpty') }}</div>
+    </div>
+
     <div class="top">
-      <MSegmented v-model="mode" :options="modes" :label="t('rules.editorMode')" dense />
-      <MButton v-if="candidates.length" variant="tonal" size="sm" :icon="mdiFileImportOutline" @click="openImport">
-        {{ t('rules.extractBtn', { n: candidates.length }) }}
-      </MButton>
+      <MSegmented v-model="mode" :options="modes" :label="t('rules.editorMode')" dense class="mode-seg" />
+      <div v-if="candidates.length || (enablePresets && validInlineRules.length)" class="top-actions">
+        <MButton v-if="candidates.length" variant="tonal" size="sm" :icon="mdiFileImportOutline" @click="openImport">
+          {{ t('rules.extractBtn', { n: candidates.length }) }}
+        </MButton>
+        <MButton v-if="enablePresets && validInlineRules.length" variant="tonal" size="sm" :icon="mdiContentSavePlusOutline" @click="openSaveDialog">
+          {{ t('ruleLib.saveBtn') }}
+        </MButton>
+      </div>
     </div>
 
     <template v-if="mode === 'visual'">
@@ -361,12 +437,51 @@ function confirmImport() {
         <MButton :disabled="!selectedCount" @click="confirmImport">{{ t('rules.extractConfirm', { n: selectedCount }) }}</MButton>
       </template>
     </MDialog>
+
+    <MDialog v-model:open="saveOpen" :title="t('ruleLib.saveTitle')">
+      <div class="save-body">
+        <MSegmented v-if="ruleSets.length" v-model="saveMode" :options="saveModes" dense />
+        <MTextField
+          v-if="saveMode === 'new' || !ruleSets.length"
+          v-model="saveName"
+          :label="t('ruleLib.nameLabel')"
+          :placeholder="t('ruleLib.unnamed')"
+        />
+        <MSelect v-else v-model="saveTargetId" :options="setOptions" :label="t('ruleLib.saveTarget')" />
+        <MSwitch v-model="clearAfterSave" :label="t('ruleLib.saveClear')" />
+      </div>
+      <template #actions>
+        <MButton variant="text" @click="saveOpen = false">{{ t('common.cancel') }}</MButton>
+        <MButton @click="confirmSaveToLibrary">{{ t('common.confirm') }}</MButton>
+      </template>
+    </MDialog>
   </div>
 </template>
 
 <style scoped>
 .cre { display: flex; flex-direction: column; gap: 16px; }
+.preset-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px 12px;
+  border-radius: var(--md-sys-shape-md);
+  background: var(--md-sys-color-surface-container-low);
+  box-shadow: inset 0 0 0 1px var(--md-sys-color-outline-variant);
+}
+.preset-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.preset-lbl { display: inline-flex; align-items: center; gap: 6px; }
+.p-cnt {
+  margin-left: 4px;
+  padding: 0 6px;
+  border-radius: 8px;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  font-size: 11px;
+}
 .top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.mode-seg { flex: 1 1 180px; }
+.top-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.save-body { display: flex; flex-direction: column; gap: 16px; padding-top: 4px; --label-bg: var(--md-sys-color-surface-container-high); }
 .imp-body { display: flex; flex-direction: column; gap: 12px; }
 .imp-desc { margin: 0; }
 .imp-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
