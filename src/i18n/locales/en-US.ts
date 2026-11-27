@@ -72,6 +72,11 @@ const en = {
     tabConfig: 'Result',
     tabNodes: 'Nodes',
     sample: 'Load sample',
+    addInput: 'Add input',
+    inputTab: 'Input {n}',
+    removeInput: 'Remove {name}',
+    removedInput: 'Removed {name}',
+    multiSummary: '{files} inputs · {nodes} nodes in total',
   },
   options: {
     outputFormat: 'Output format',

@@ -73,6 +73,11 @@ const ja: Messages = {
     tabConfig: '結果',
     tabNodes: 'ノード',
     sample: 'サンプルを読み込む',
+    addInput: '入力を追加',
+    inputTab: '入力 {n}',
+    removeInput: '{name} を削除',
+    removedInput: '{name} を削除しました',
+    multiSummary: '{files} 件の入力 · 合計 {nodes} ノード',
   },
   options: {
     outputFormat: '出力形式',

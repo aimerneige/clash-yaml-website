@@ -73,6 +73,11 @@ const zh: Messages = {
     tabConfig: '结果',
     tabNodes: '节点',
     sample: '载入示例',
+    addInput: '添加订阅',
+    inputTab: '订阅 {n}',
+    removeInput: '移除 {name}',
+    removedInput: '已移除 {name}',
+    multiSummary: '共 {files} 份输入 · 合计 {nodes} 个节点',
   },
   options: {
     outputFormat: '输出格式',
