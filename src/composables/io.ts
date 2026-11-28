@@ -63,16 +63,21 @@ export async function readClipboard(): Promise<string | null> {
 }
 
 export function downloadText(text: string, filename: string, mime = 'text/plain') {
+  const timestamp = new Date().toISOString().replace(/[-:.]/g, '')
+  const extensionIndex = filename.lastIndexOf('.')
+  const downloadName = extensionIndex > 0
+    ? `${filename.slice(0, extensionIndex)}-${timestamp}${filename.slice(extensionIndex)}`
+    : `${filename}-${timestamp}`
   const blob = new Blob([text], { type: `${mime};charset=utf-8` })
   const url = URL.createObjectURL(blob)
   const a = document.createElement('a')
   a.href = url
-  a.download = filename
+  a.download = downloadName
   document.body.appendChild(a)
   a.click()
   a.remove()
   setTimeout(() => URL.revokeObjectURL(url), 1000)
-  toast(t('common.downloaded', { name: filename }))
+  toast(t('common.downloaded', { name: downloadName }))
 }
 
 /** 简单防抖的 ref 值，用于大文本实时转换 */
