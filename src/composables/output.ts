@@ -9,6 +9,7 @@ export interface OutputSettings {
   regionGroups: boolean
   regionGroupType: RegionGroupType
   autoGroups: boolean
+  supportX25519Mlkem768: boolean
   mixedPort: number
   allowLan: boolean
   ipv6: boolean
@@ -31,6 +32,7 @@ export const DEFAULT_OUTPUT: OutputSettings = {
   regionGroups: true,
   regionGroupType: 'url-test',
   autoGroups: true,
+  supportX25519Mlkem768: false,
   mixedPort: 7890,
   allowLan: false,
   ipv6: false,
@@ -83,6 +85,7 @@ export function renderOptions(
     regionGroupType: s.regionGroupType,
     autoGroups: s.autoGroups !== false,
     sniffer: s.sniffer,
+    supportX25519Mlkem768: s.supportX25519Mlkem768,
     customRulesText,
     ruleSettings: s.ruleSettings,
     mixedPort: Number(s.mixedPort) || 7890,

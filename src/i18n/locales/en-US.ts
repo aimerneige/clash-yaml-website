@@ -150,6 +150,8 @@ const en = {
     entryDnsDetected: 'Custom hosts / DNS detected in input',
     sniffer: 'Traffic sniffing',
     snifferDesc: 'Recover domains from HTTP / TLS / QUIC so domain rules still match',
+    supportX25519Mlkem768: 'Add X25519MLKEM768 support to REALITY nodes',
+    supportX25519Mlkem768Desc: 'Add support-x25519mlkem768: true to Clash reality-opts when the field is missing',
     testUrl: 'Latency test URL',
     interval: 'Test interval (s)',
     regionGroups: 'Region groups',

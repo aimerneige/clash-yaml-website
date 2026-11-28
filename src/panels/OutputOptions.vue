@@ -77,6 +77,14 @@ const templateModel = computed({
     </Transition>
     <Transition name="slide">
       <MSwitch
+        v-if="s.format === 'clash'"
+        v-model="s.supportX25519Mlkem768"
+        :label="t('options.supportX25519Mlkem768')"
+        :description="t('options.supportX25519Mlkem768Desc')"
+      />
+    </Transition>
+    <Transition name="slide">
+      <MSwitch
         v-if="showGeneral && s.template === 'full'"
         v-model="s.regionGroups"
         :label="t('options.regionGroups')"

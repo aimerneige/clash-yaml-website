@@ -151,6 +151,8 @@ const ja: Messages = {
     entryDnsDetected: '入力にカスタム hosts / 専用 DNS を検出',
     sniffer: 'スニッフィング',
     snifferDesc: 'HTTP / TLS / QUIC からドメインを取得し、ドメインルールを確実に適用',
+    supportX25519Mlkem768: 'REALITY ノードに X25519MLKEM768 対応を追加',
+    supportX25519Mlkem768Desc: 'Clash の reality-opts に項目がない場合、support-x25519mlkem768: true を追加します',
     testUrl: '遅延テスト URL',
     interval: 'テスト間隔（秒）',
     regionGroups: '地域グループ',

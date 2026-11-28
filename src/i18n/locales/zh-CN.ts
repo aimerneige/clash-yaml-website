@@ -151,6 +151,8 @@ const zh: Messages = {
     entryDnsDetected: '已检测到原订阅含自定义 hosts / 私有 DNS',
     sniffer: '流量嗅探',
     snifferDesc: '从 HTTP / TLS / QUIC 中还原域名，保证域名规则生效',
+    supportX25519Mlkem768: '为 REALITY 节点补充 X25519MLKEM768',
+    supportX25519Mlkem768Desc: '在 Clash 输出的 reality-opts 中补充缺失的 support-x25519mlkem768: true',
     testUrl: '测速地址',
     interval: '测速间隔（秒）',
     regionGroups: '地区分组',

@@ -92,6 +92,26 @@ describe('process + render', () => {
     expect(out.text).toMatch(/^ {2}- \{name: /m)
   })
 
+  it('fills missing REALITY ML-KEM support only when enabled for Clash', () => {
+    const { proxies: [reality, plain] } = parseInput([links[2], links[0]].join('\n'))
+    const flag = 'support-x25519mlkem768'
+    const explicit = { ...reality, name: 'Explicit', 'reality-opts': { ...reality['reality-opts'], [flag]: false } }
+    const proxies = [reality, explicit, plain]
+    const opts = {
+      template: 'proxies' as const, labels, regionGroups: [], mixedPort: 7890, allowLan: false, ipv6: false, dns: false, testUrl: 'x', interval: 300,
+    }
+    const enabled = { ...opts, supportX25519Mlkem768: true }
+    const cfg: any = load(render(proxies, 'clash', enabled).text)
+    expect(cfg.proxies).toEqual([
+      { ...reality, 'reality-opts': { ...reality['reality-opts'], [flag]: true } },
+      explicit,
+      plain,
+    ])
+    expect(reality['reality-opts']).not.toHaveProperty(flag)
+    expect((load(render(proxies, 'clash', opts).text) as any).proxies).toEqual(proxies)
+    expect(render(proxies, 'singbox', enabled)).toEqual(render(proxies, 'singbox', opts))
+  })
+
   it('name template', () => {
     const r = parseInput(links.join('\n'))
     const list = processProxies(r.proxies.map((p) => ({ proxy: p, originalName: p.name, region: null, source: 'A' })), { ...base, emoji: 'keep' })

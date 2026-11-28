@@ -5,6 +5,7 @@ import { encodeBase64 } from './base64'
 import { buildSingBox } from './singbox'
 
 export interface RenderOptions extends Omit<ClashOptions, 'customRules'> {
+  supportX25519Mlkem768?: boolean
   /** 自定义规则原文，一行一条 */
   customRulesText?: string
 }
@@ -25,10 +26,15 @@ export function render(proxies: Proxy[], format: OutputFormat, opts: RenderOptio
   const issues: Issue[] = []
   switch (format) {
     case 'clash': {
-      const { customRulesText, ...rest } = opts
+      const { customRulesText, supportX25519Mlkem768, ...rest } = opts
       const custom = opts.template === 'proxies' ? { rules: [], invalid: [] } : parseCustomRules(customRulesText ?? '')
       for (const line of custom.invalid) issues.push({ code: 'issue.badRule', detail: line })
-      const cfg = buildClashConfig(proxies, { ...rest, customRules: custom.rules })
+      const clashProxies = supportX25519Mlkem768 ? proxies.map((proxy) => {
+        const reality = proxy['reality-opts']
+        if (!reality || typeof reality !== 'object' || Array.isArray(reality) || reality['support-x25519mlkem768'] !== undefined) return proxy
+        return { ...proxy, 'reality-opts': { ...reality, 'support-x25519mlkem768': true } }
+      }) : proxies
+      const cfg = buildClashConfig(clashProxies, { ...rest, customRules: custom.rules })
       if (custom.rules.length) {
         const known = new Set<string>([...BUILTIN_POLICIES, ...(cfg.proxies ?? []).map((p: Proxy) => p.name), ...(cfg['proxy-groups'] ?? []).map((g: any) => g.name)])
         for (const r of custom.rules) {
