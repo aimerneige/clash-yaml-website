@@ -1,7 +1,7 @@
 import { dump } from 'js-yaml'
 import type { Proxy } from './types'
 import { detectRegion } from './region'
-import { buildCategoryRules, normalizeRuleSettings, parseRuleLine, type RuleSetting } from './rules'
+import { buildCategoryRules, makeRule, normalizeRuleSettings, parseRuleLine, type RuleSetting } from './rules'
 
 export type ClashTemplate = 'proxies' | 'basic' | 'full' | 'original'
 
@@ -105,7 +105,7 @@ export function dumpClashConfig(config: Record<string, any>): string {
 
 const BUILTIN = new Set(['DIRECT', 'REJECT', 'REJECT-DROP', 'PASS', 'COMPATIBLE', 'GLOBAL'])
 
-function patchOriginal(proxies: Proxy[], opts: ClashOptions): Record<string, any> {
+function patchOriginal(proxies: Proxy[], opts: ClashOptions, serverRules: Set<string>): Record<string, any> {
   const orig = structuredClone(opts.original ?? {})
   const names = new Set(proxies.map((p) => p.name))
   const groups: any[] = Array.isArray(orig['proxy-groups']) ? orig['proxy-groups'] : []
@@ -133,7 +133,10 @@ function patchOriginal(proxies: Proxy[], opts: ClashOptions): Record<string, any
       return parts.join(',')
     })
   }
-  if (opts.customRules?.length) orig.rules = [...opts.customRules, ...(Array.isArray(orig.rules) ? orig.rules : [])]
+  if (serverRules.size || opts.customRules?.length) {
+    const existing = [...(opts.customRules ?? []), ...(Array.isArray(orig.rules) ? orig.rules : [])]
+    orig.rules = [...serverRules, ...existing.filter((rule) => !serverRules.has(rule))]
+  }
   const out: Record<string, any> = {}
   let placed = false
   for (const [k, v] of Object.entries(orig)) {
@@ -348,7 +351,14 @@ const CORE_AUTO_REGIONS = new Set(['HK', 'TW', 'MO', 'JP', 'SG', 'KR', 'US'])
 
 export function buildClashConfig(proxies: Proxy[], opts: ClashOptions): Record<string, any> {
   if (opts.template === 'proxies') return { proxies }
-  if (opts.template === 'original' && opts.original) return patchOriginal(proxies, opts)
+  const serverRules = new Set<string>()
+  for (const proxy of proxies) {
+    const server = proxy.server.trim().toLowerCase()
+    if (!/^[a-z0-9_.:\[\]-]+$/.test(server)) continue
+    const result = makeRule('auto', server, 'DIRECT')
+    if ('rule' in result) serverRules.add(result.rule.replace(/^DOMAIN-SUFFIX,/, 'DOMAIN,'))
+  }
+  if (opts.template === 'original' && opts.original) return patchOriginal(proxies, opts, serverRules)
 
   const entry = opts.preserveEntryDns !== false ? extractEntryDns([opts.original, ...(opts.extraOriginals ?? [])]) : undefined
   const L = opts.labels
@@ -427,5 +437,6 @@ export function buildClashConfig(proxies: Proxy[], opts: ClashOptions): Record<s
   for (const g of regions) groups.push(regionGroup(g, opts))
 
   const hasHosts = opts.dns && !!entry && Object.keys(entry.hosts).length > 0
+  rules = [...serverRules, ...rules.filter((rule) => !serverRules.has(rule))]
   return { ...generalSection(opts, entry), proxies, 'proxy-groups': groups, rules, ...(hasHosts ? { hosts: entry!.hosts } : {}) }
 }

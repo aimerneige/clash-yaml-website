@@ -233,7 +233,7 @@ describe('custom rules', () => {
   it('inserts before built-in rules and reports problems', () => {
     const out = render(proxies, 'clash', { ...opts, template: 'full', customRulesText: 'DOMAIN,a.com,DIRECT\nDOMAIN,b.com,Nope\noops' })
     const cfg: any = load(out.text)
-    expect(cfg.rules.slice(0, 3)).toEqual(['GEOSITE,private,DIRECT', 'GEOIP,private,DIRECT,no-resolve', 'DOMAIN,a.com,DIRECT'])
+    expect(cfg.rules.slice(0, 4)).toEqual(['DOMAIN,a,DIRECT', 'GEOSITE,private,DIRECT', 'GEOIP,private,DIRECT,no-resolve', 'DOMAIN,a.com,DIRECT'])
     expect(out.issues.map((i) => i.code).sort()).toEqual(['issue.badRule', 'issue.unknownPolicy'])
     expect(cfg['proxy-groups'].map((g: any) => g.name)).toContain('Games')
     expect(cfg.dns['nameserver-policy']['geosite:cn,private']).toBeTruthy()
@@ -243,8 +243,22 @@ describe('custom rules', () => {
   it('prepends to original config rules', () => {
     const original = { 'proxy-groups': [{ name: 'G', type: 'select', proxies: ['HK'] }], rules: ['MATCH,G'] }
     const out = render(proxies, 'clash', { ...opts, template: 'original', original, customRulesText: 'DOMAIN,a.com,G' })
-    expect((load(out.text) as any).rules).toEqual(['DOMAIN,a.com,G', 'MATCH,G'])
+    expect((load(out.text) as any).rules).toEqual(['DOMAIN,a,DIRECT', 'DOMAIN,a.com,G', 'MATCH,G'])
     expect(out.issues).toEqual([])
+  })
+
+  it('adds exact server rules once and ahead of conflicting rules', () => {
+    const servers = ['Proxy.Example.com', 'proxy.example.com.', '1.2.3.4', '[2001:db8::1]', '2001:db8::1']
+    const nodes = servers.map((server, index) => ({ ...proxies[0], name: `Node ${index}`, server }))
+    const domainRule = 'DOMAIN,proxy.example.com,DIRECT'
+    const conflictingRule = 'DOMAIN,proxy.example.com,REJECT'
+    const out = render(nodes, 'clash', {
+      ...opts, template: 'basic', dns: false, customRulesText: `${conflictingRule}\n${domainRule}`,
+    })
+    const cfg: any = load(out.text)
+    expect(cfg.rules.slice(0, 3)).toEqual([domainRule, 'IP-CIDR,1.2.3.4/32,DIRECT,no-resolve', 'IP-CIDR6,2001:db8::1/128,DIRECT,no-resolve'])
+    expect(cfg.rules.filter((rule: string) => rule === domainRule || rule === conflictingRule)).toEqual([domainRule, conflictingRule])
+    expect(load(render(nodes, 'clash', { ...opts, template: 'proxies' }).text)).toEqual({ proxies: nodes })
   })
 
   it('region group types', () => {
@@ -263,12 +277,12 @@ describe('custom rules', () => {
     const out = render(proxies, 'clash', { ...opts, template: 'full', ruleSettings: settings, customRulesText: 'DOMAIN,a.com,DIRECT\nIP-CIDR,1.2.3.4/32,DIRECT,no-resolve' })
     const cfg: any = load(out.text)
     const rules: string[] = cfg.rules
-    expect(rules.slice(0, 3)).toEqual(['GEOSITE,private,DIRECT', 'GEOIP,private,DIRECT,no-resolve', 'GEOSITE,category-ai-!cn,AI'])
+    expect(rules.slice(0, 4)).toEqual(['DOMAIN,a,DIRECT', 'GEOSITE,private,DIRECT', 'GEOIP,private,DIRECT,no-resolve', 'GEOSITE,category-ai-!cn,AI'])
     expect(rules.some((r) => r.includes('category-ads-all'))).toBe(false)
     expect(cfg['proxy-groups'].map((g: any) => g.name)).not.toContain('Ads')
     expect(rules.indexOf('DOMAIN,a.com,DIRECT')).toBe(rules.indexOf('GEOSITE,cn,DIRECT') - 2)
     // 所有域名规则都在 IP 规则之前
-    const firstIp = rules.findIndex((r, i) => i > 1 && r.startsWith('GEOIP'))
+    const firstIp = rules.indexOf('GEOIP,CN,DIRECT,no-resolve')
     expect(rules.slice(firstIp).every((r) => /^(GEOIP|MATCH)/.test(r))).toBe(true)
     expect(rules.at(-1)).toBe('MATCH,Final')
     expect(out.policies).toContain('AI')
