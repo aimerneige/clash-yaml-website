@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import MTextField from '@/components/MTextField.vue'
 import MIcon from '@/components/MIcon.vue'
+import NodeDetailDialog from './NodeDetailDialog.vue'
 import { t, locale } from '@/i18n'
 import { flagOf, isInsecure, regionName, type ProcessedProxy } from '@/core'
 import { mdiMagnify, mdiServerOff, mdiShieldAlertOutline } from '@mdi/js'
@@ -10,6 +11,13 @@ import { vTooltip } from '@/directives/tooltip'
 const props = defineProps<{ list: ProcessedProxy[]; showSource?: boolean }>()
 const q = ref('')
 const LIMIT = 800
+const selectedNode = ref<ProcessedProxy | null>(null)
+const detailOpen = ref(false)
+
+function openDetail(node: ProcessedProxy) {
+  selectedNode.value = node
+  detailOpen.value = true
+}
 
 const filtered = computed(() => {
   const s = q.value.trim().toLowerCase()
@@ -33,9 +41,18 @@ const shown = computed(() => filtered.value.slice(0, LIMIT))
         <span v-if="showSource" role="columnheader" class="hide-sm">{{ t('nodes.source') }}</span>
       </div>
       <div class="tbody">
-        <div v-for="(x, i) in shown" :key="i + x.proxy.name" class="tr body-medium" role="row">
+        <div
+          v-for="(x, i) in shown"
+          :key="i + x.proxy.name"
+          class="tr row-btn body-medium"
+          role="row"
+          tabindex="0"
+          @click="openDetail(x)"
+          @keydown.enter.prevent="openDetail(x)"
+          @keydown.space.prevent="openDetail(x)"
+        >
           <span role="cell" class="name" :title="x.proxy.name">
-            <span v-if="isInsecure(x.proxy)" v-tooltip="t('nodes.insecure')" class="warn" tabindex="0"><MIcon :path="mdiShieldAlertOutline" :size="16" /></span>{{ x.proxy.name }}
+            <span v-if="isInsecure(x.proxy)" v-tooltip="t('nodes.insecure')" class="warn" tabindex="0" @click.stop><MIcon :path="mdiShieldAlertOutline" :size="16" /></span>{{ x.proxy.name }}
           </span>
           <span role="cell"><span class="type label-small">{{ x.proxy.type }}</span></span>
           <span role="cell" class="mono hide-sm" :title="`${x.proxy.server}:${x.proxy.port}`">{{ x.proxy.server }}:{{ x.proxy.port }}</span>
@@ -49,6 +66,7 @@ const shown = computed(() => filtered.value.slice(0, LIMIT))
       </div>
     </div>
     <div class="label-medium muted foot">{{ t('nodes.total', { n: filtered.length }) }}<template v-if="filtered.length > LIMIT"> · {{ LIMIT }}+</template></div>
+    <NodeDetailDialog v-model:open="detailOpen" :node="selectedNode" :show-source="showSource" />
   </div>
 </template>
 
@@ -76,6 +94,11 @@ const shown = computed(() => filtered.value.slice(0, LIMIT))
 }
 .src .tr { grid-template-columns: minmax(0, 2.2fr) 92px minmax(0, 1.4fr) minmax(0, 1fr) minmax(0, 1fr); }
 .tbody .tr:hover { background: color-mix(in srgb, var(--md-sys-color-on-surface) 4%, transparent); }
+.tbody .row-btn { cursor: pointer; }
+.tbody .row-btn:focus-visible {
+  background: color-mix(in srgb, var(--md-sys-color-primary) 8%, transparent);
+  box-shadow: inset 0 0 0 2px var(--md-sys-color-primary);
+}
 .th { color: var(--md-sys-color-on-surface-variant); background: var(--md-sys-color-surface-container); min-height: 40px; }
 .tr > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .warn { display: inline-flex; vertical-align: -3px; margin-right: 6px; color: var(--md-sys-color-error); }

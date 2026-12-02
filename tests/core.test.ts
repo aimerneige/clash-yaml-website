@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { load } from 'js-yaml'
+import { encode as encodeQr } from 'uqr'
 import { parseInput, resolveHostsMap } from '../src/core/parse'
 import { emitProxyLink, parseProxyLink } from '../src/core/uri'
 import { encodeBase64 } from '../src/core/base64'
@@ -49,6 +50,25 @@ describe('uri', () => {
     const r = parseInput(encodeBase64(links.join('\n')))
     expect(r.format).toBe('base64')
     expect(r.proxies).toHaveLength(links.length)
+  })
+
+  it('emits vless:// with sni fallback and encodes as QR matrix', () => {
+    const uri = emitProxyLink({
+      name: 'SG Reality',
+      type: 'vless',
+      server: 'sg.example.com',
+      port: 443,
+      uuid: '11111111-2222-3333-4444-555555555555',
+      tls: true,
+      sni: 'www.apple.com',
+      'reality-opts': { 'public-key': 'PUBKEY', 'short-id': 'abcd' },
+    })
+    expect(uri).toMatch(/^vless:\/\//)
+    expect(uri).toContain('sni=www.apple.com')
+    expect(uri).toContain('security=reality')
+    const qr = encodeQr(uri!, { ecc: 'M', border: 2 })
+    expect(qr.size).toBeGreaterThan(21)
+    expect(qr.data).toHaveLength(qr.size)
   })
 })
 

@@ -619,7 +619,7 @@ function emitVlessLike(p: Proxy): string {
     q.security = 'none'
   }
   if (q.security !== 'none') {
-    q.sni = isVless ? p.servername : p.sni
+    q.sni = isVless ? (p.servername || p.sni) : (p.sni || p.servername)
     if (p['client-fingerprint']) q.fp = p['client-fingerprint']
     if (Array.isArray(p.alpn)) q.alpn = p.alpn.join(',')
     if (p['skip-cert-verify']) q.allowInsecure = 1
